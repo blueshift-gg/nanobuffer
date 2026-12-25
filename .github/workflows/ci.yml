@@ -70,7 +70,8 @@ jobs:
       - run: yarn install --frozen-lockfile
       - run: yarn typecheck
       - run: yarn test
+      - run: node scripts/check-docs.mjs
       - run: yarn build:sdk
       - name: Packages are publishable
         run: |
-          for p in sdk/ts/nanobuffer sdk/ts/sigmabuffer; do (cd "$p" && npm pack --dry-run); done
+          (cd sdk/ts && npm pack --dry-run)

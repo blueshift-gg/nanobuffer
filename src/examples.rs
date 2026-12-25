@@ -1,7 +1,7 @@
 //! Runs the example programs in `examples/rust` (the code the website shows),
-//! which use the `nanobuffer` and `sigmabuffer` crates in `sdk/rust`: each
+//! which use the `nanobuffer` crate in `sdk/rust`: each
 //! accepts a buffer holding "gm", and rejects other data and every forgery a
-//! caller could pass. Also drives every CPI helper of the crates (write,
+//! caller could pass. Also drives every CPI helper of the crate (write,
 //! close) through `examples/rust/sdk-tests` against the real programs.
 //!
 //! Builds the examples with `cargo-build-sbf` (from the Solana CLI) on first use.
@@ -17,7 +17,7 @@ const NANOBUFFER: Pubkey = Pubkey::from_str_const("Buffer3k6hFxooeC7KURTBGgbqxdM
 const MY_SIGMABUFFER: Pubkey =
     Pubkey::from_str_const("MySigmaProgram11111111111111111111111111111");
 const EXAMPLE: Pubkey = Pubkey::from_str_const("Examp1e111111111111111111111111111111111111");
-/// The authority the nanobuffer example hardcodes.
+/// The authority of the buffers in these tests.
 const ME: Pubkey = Pubkey::from_str_const("MyAuthority11111111111111111111111111111111");
 const SYSTEM: Pubkey = Pubkey::new_from_array([0; 32]);
 const BUFFER: Pubkey = Pubkey::from_str_const("Buf1111111111111111111111111111111111111111");
@@ -53,11 +53,22 @@ fn account(m: &Mollusk, owner: Pubkey, data: &[u8]) -> Account {
         rent_epoch: 0,
     }
 }
-fn nano(m: &Mollusk, owner: Pubkey, data: &[u8]) -> Account {
-    account(m, owner, &[ME.as_ref(), data].concat())
-}
 
-/// Call the example with the buffer, read-only.
+/// Call the example with `data`, and with the buffer if there is one.
+fn call_with(m: &Mollusk, buffer: Option<Account>, data: &[u8]) -> InstructionResult {
+    let accounts = buffer.map_or(vec![], |b| vec![(BUFFER, b)]);
+    let metas = accounts
+        .iter()
+        .map(|(key, _)| AccountMeta::new_readonly(*key, false))
+        .collect();
+    let ix = Instruction {
+        program_id: EXAMPLE,
+        accounts: metas,
+        data: data.to_vec(),
+    };
+    m.process_instruction(&ix, &accounts)
+}
+/// Call the sigmabuffer example with the buffer, read-only.
 fn call(m: &Mollusk, buffer: Account) -> InstructionResult {
     let ix = Instruction {
         program_id: EXAMPLE,
@@ -71,36 +82,50 @@ fn err(r: &InstructionResult) -> String {
 }
 
 #[test]
-fn example_nanobuffer_reads_gm() {
+fn example_accepts_data_inline_or_in_a_buffer() {
     let m = mollusk("nanobuffer_example");
-    let r = call(&m, nano(&m, NANOBUFFER, b"gm"));
-    assert!(r.program_result.is_ok(), "{:?}", r.raw_result);
+    let proof: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
+    let hash = solana_sha256_hasher::hash(&proof).to_bytes();
+    let buffer = account(&m, NANOBUFFER, &[ME.as_ref(), &proof].concat());
+
+    // The same handler: the bytes inline, or in a buffer.
+    let inline = call_with(&m, None, &[&hash[..], &proof].concat());
+    assert!(inline.program_result.is_ok(), "{:?}", inline.raw_result);
+    let buffered = call_with(&m, Some(buffer.clone()), &hash);
+    assert!(buffered.program_result.is_ok(), "{:?}", buffered.raw_result);
+    println!(
+        "CU for 5000 bytes: inline {}, buffer {}",
+        inline.compute_units_consumed, buffered.compute_units_consumed
+    );
+    // Empty data is data.
+    let empty = solana_sha256_hasher::hash(&[]).to_bytes();
+    assert!(call_with(&m, None, &empty).program_result.is_ok());
 
     assert!(
-        err(&call(&m, nano(&m, NANOBUFFER, b"gn"))).contains("InvalidAccountData"),
-        "other data"
+        err(&call_with(
+            &m,
+            Some(buffer.clone()),
+            &[&hash[..], b"x"].concat()
+        ))
+        .contains("InvalidArgument"),
+        "both supplied"
     );
+    let mut tampered = buffer.clone();
+    tampered.data[32 + 4999] ^= 1;
     assert!(
-        err(&call(&m, nano(&m, NANOBUFFER, b"gm!"))).contains("InvalidAccountData"),
-        "longer data"
+        err(&call_with(&m, Some(tampered), &hash)).contains("InvalidInstructionData"),
+        "one bit off"
     );
-    let theirs = account(
-        &m,
-        NANOBUFFER,
-        &[Pubkey::new_unique().as_ref(), b"gm"].concat(),
-    );
+    let mut foreign = buffer;
+    foreign.owner = Pubkey::new_unique();
     assert!(
-        err(&call(&m, theirs)).contains("InvalidAccountData"),
-        "someone else's buffer"
-    );
-    assert!(
-        err(&call(&m, nano(&m, Pubkey::new_unique(), b"gm"))).contains("IllegalOwner"),
+        err(&call_with(&m, Some(foreign), &hash)).contains("IllegalOwner"),
         "not owned by nanobuffer"
     );
-    // "gm" without the 32-byte authority in front is not a nanobuffer buffer.
     assert!(
-        err(&call(&m, account(&m, NANOBUFFER, b"gm"))).contains("InvalidAccountData"),
-        "no header"
+        err(&call_with(&m, Some(account(&m, NANOBUFFER, b"gm")), &hash))
+            .contains("InvalidAccountData"),
+        "too short to be a buffer"
     );
 }
 
@@ -139,7 +164,11 @@ impl Cpi {
     fn new(program: Pubkey, buffer: Account) -> Self {
         let mut m = Mollusk::new(&EXAMPLE, examples().join("sdk_tests").to_str().unwrap());
         m.add_program(&NANOBUFFER, "deploy/nanobuffer");
-        m.add_program(&MY_SIGMABUFFER, &crate::sigma::build_with(&ME, "examples"));
+        // Built once: tests run in parallel, and one rebuilding the file would
+        // hand another a half-written program.
+        static SIGMABUFFER: OnceLock<String> = OnceLock::new();
+        let sigmabuffer = SIGMABUFFER.get_or_init(|| crate::sigma::build_with(&ME, "examples"));
+        m.add_program(&MY_SIGMABUFFER, sigmabuffer);
         let wallet = Account {
             lamports: 1_000_000_000,
             data: vec![],
@@ -160,9 +189,13 @@ impl Cpi {
         }
     }
     fn run(&mut self, data: &[u8]) -> InstructionResult {
+        self.run_as(ME, true, data)
+    }
+    /// Calls the test program with `second` as account 1, signing or not.
+    fn run_as(&mut self, second: Pubkey, signs: bool, data: &[u8]) -> InstructionResult {
         let mut metas = vec![
             AccountMeta::new(BUFFER, false),
-            AccountMeta::new(ME, true),
+            AccountMeta::new(second, signs),
             AccountMeta::new_readonly(self.program, false),
         ];
         if let Some(key) = self.extra {
@@ -219,32 +252,19 @@ fn sdk_nanobuffer_cpi_claims_writes_and_closes() {
         cpi.run(&write_op(1, 2, b"!")).program_result.is_err(),
         "write past the end"
     );
-    // write_raw: data already ending in its tag (offset 1 + 32).
+    assert!(cpi.run(&write_op(1, 1, b"M")).program_result.is_ok());
     assert!(
-        cpi.run(&[&[5][..], b"M", &33u32.to_le_bytes()].concat())
-            .program_result
-            .is_ok(),
-        "write_raw"
+        cpi.run(&write_op(1, 0, b"")).program_result.is_ok(),
+        "an empty write sends nothing: it must not reach the program as a Close"
     );
-    assert_eq!(&cpi.get(&BUFFER).data[32..], b"gM");
-    for short in [&[5u8][..], &[5, 0], &[5, 0, 0, 0]] {
-        assert!(
-            cpi.run(short).program_result.is_err(),
-            "write_raw refuses data shorter than the tag"
-        );
-    }
-    assert_eq!(
-        &cpi.get(&BUFFER).data[..32],
-        ME.as_ref(),
-        "still ours, not assigned or closed"
-    );
+    assert_eq!(cpi.get(&BUFFER).data, [ME.as_ref(), b"gM"].concat());
     assert!(
         cpi.run(&[&[8][..], b"gM"].concat()).program_result.is_ok(),
-        "unchecked read sees the authority and data"
+        "parse sees the authority and data"
     );
     assert!(
         cpi.run(&[&[8][..], b"gm"].concat()).program_result.is_err(),
-        "unchecked read, other data"
+        "parse, other data"
     );
     let before = cpi.get(&ME).lamports;
     assert!(cpi.run(&[2]).program_result.is_ok(), "close");
@@ -291,27 +311,124 @@ fn sdk_sigmabuffer_cpi_writes_and_closes() {
         cpi.run(&write_op(3, 2, b"!")).program_result.is_err(),
         "write past the end"
     );
+    assert!(cpi.run(&write_op(3, 1, b"M")).program_result.is_ok());
     assert!(
-        cpi.run(&[&[7][..], b"M", &1u32.to_le_bytes()].concat())
-            .program_result
-            .is_ok(),
-        "write_raw"
+        cpi.run(&write_op(3, 0, b"")).program_result.is_ok(),
+        "an empty write sends nothing: it must not reach the program as a Close"
     );
     assert_eq!(cpi.get(&BUFFER).data, b"gM");
-    assert!(
-        cpi.run(&[7, 0, 0]).program_result.is_err(),
-        "write_raw refuses data shorter than the tag"
-    );
     assert!(
         cpi.run(&[&[9][..], b"gM"].concat()).program_result.is_ok(),
         "unchecked read"
     );
     assert!(
         cpi.run(&[&[9][..], b"gm"].concat()).program_result.is_err(),
-        "unchecked read, other data"
+        "parse, other data"
     );
     let before = cpi.get(&ME).lamports;
     assert!(cpi.run(&[4]).program_result.is_ok(), "close");
     assert_eq!(cpi.get(&BUFFER).lamports, 0);
     assert_eq!(cpi.get(&ME).lamports, before + rent);
+}
+
+/// A buffer a stranger filled through the real program, then assigned to `ME`.
+fn assigned_to_me() -> Account {
+    let m = Mollusk::new(&NANOBUFFER, "deploy/nanobuffer");
+    let stranger = Pubkey::new_unique();
+    let wallet = Account {
+        lamports: 1_000_000_000,
+        ..Account::default()
+    };
+    let metas = vec![
+        AccountMeta::new(BUFFER, false),
+        AccountMeta::new(stranger, true),
+        AccountMeta::new_readonly(ME, false),
+    ];
+    let mut accounts = vec![
+        (BUFFER, account(&m, NANOBUFFER, &[0; 32 + 2])),
+        (stranger, wallet),
+        (ME, Account::default()),
+    ];
+    // Write "gm" at offset 0 (tag 32), claiming the buffer; then Assign to ME, who signs nothing.
+    for data in [[&b"gm"[..], &32u32.to_le_bytes()].concat(), vec![0]] {
+        let r = m.process_instruction(
+            &Instruction {
+                program_id: NANOBUFFER,
+                accounts: metas.clone(),
+                data,
+            },
+            &accounts,
+        );
+        assert!(r.program_result.is_ok(), "{:?}", r.raw_result);
+        accounts = r.resulting_accounts;
+    }
+    accounts.swap_remove(0).1
+}
+
+#[test]
+fn the_authority_says_who_can_change_a_buffer_not_who_wrote_it() {
+    let given = assigned_to_me();
+    assert_eq!(given.data, [ME.as_ref(), b"gm"].concat());
+    let mut cpi = Cpi::new(NANOBUFFER, given);
+    let op = |op: u8| [&[op][..], b"gm"].concat();
+    // By design: ME never wrote or signed for these bytes, and every read returns them.
+    // parse reports ME as the authority, which is true: ME can now change or close the buffer.
+    for read in [8, 10, 12, 14] {
+        let r = cpi.run_as(ME, false, &op(read));
+        assert!(r.program_result.is_ok(), "op {read}: {:?}", r.raw_result);
+        println!("CU op {read}: {}", r.compute_units_consumed);
+    }
+}
+
+#[test]
+fn bytes_can_change_between_steps_until_the_buffer_is_frozen() {
+    let m = Mollusk::default();
+    let fresh = account(&m, NANOBUFFER, &[0; 32 + 2]);
+    let rent = fresh.lamports;
+    let mut cpi = Cpi::new(NANOBUFFER, fresh);
+    let read = |op: u8, data: &[u8]| [&[op][..], data].concat();
+    assert!(cpi.run(&write_op(1, 0, b"gm")).program_result.is_ok());
+
+    // Step one verifies "gm"; before step two, the authority rewrites it.
+    assert!(cpi.run(&read(10, b"gm")).program_result.is_ok());
+    assert!(cpi.run(&write_op(1, 1, b"n")).program_result.is_ok());
+    assert!(cpi.run(&read(10, b"gm")).program_result.is_err());
+    assert!(cpi.run(&read(10, b"gn")).program_result.is_ok());
+
+    // Assigned to the reading program's PDA, nobody outside that program can write or close.
+    let (pda, bump) = Pubkey::find_program_address(&[b"hold"], &EXAMPLE);
+    cpi.accounts.push((pda, Account::default()));
+    cpi.extra = Some(pda);
+    assert!(cpi.run(&[6]).program_result.is_ok(), "assign to the PDA");
+    assert!(cpi.run(&write_op(1, 1, b"m")).program_result.is_err());
+    assert!(cpi.run(&[2]).program_result.is_err(), "nor close");
+    assert!(cpi
+        .run_as(pda, false, &read(12, b"gn"))
+        .program_result
+        .is_ok());
+    assert!(
+        err(&cpi.run_as(ME, true, &read(12, b"gn"))).contains("InvalidAccountData"),
+        "not held by that key"
+    );
+
+    // Done: the program signs for its PDA and hands the buffer back, and the writer closes it.
+    cpi.extra = Some(ME);
+    let r = cpi.run_as(pda, false, &[13, bump]);
+    assert!(r.program_result.is_ok(), "{:?}", r.raw_result);
+    assert_eq!(&cpi.get(&BUFFER).data[..32], ME.as_ref());
+    let before = cpi.get(&ME).lamports;
+    assert!(cpi.run(&[2]).program_result.is_ok(), "close");
+    assert_eq!(cpi.get(&ME).lamports, before + rent, "the deposit is back");
+}
+
+#[test]
+fn cpi_writes_larger_than_a_chunk_land_whole() {
+    let bytes: Vec<u8> = (0..2500u32).map(|i| i as u8).collect();
+    for (program, header, op) in [(NANOBUFFER, 32, 1), (MY_SIGMABUFFER, 0, 3)] {
+        let m = Mollusk::default();
+        let mut cpi = Cpi::new(program, account(&m, program, &vec![0; header + 2507]));
+        let r = cpi.run(&write_op(op, 7, &bytes));
+        assert!(r.program_result.is_ok(), "{:?}", r.raw_result);
+        assert_eq!(&cpi.get(&BUFFER).data[header + 7..], bytes);
+    }
 }

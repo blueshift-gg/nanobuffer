@@ -1,8 +1,9 @@
+//! Accepts a buffer of the sigmabuffer deployed at `MY_SIGMABUFFER` that holds "gm".
 #![no_std]
+use nanobuffer::SigmaBuffer;
 use pinocchio::{
     entrypoint, error::ProgramError, nostd_panic_handler, AccountView, Address, ProgramResult,
 };
-use sigmabuffer::SigmaBuffer;
 use solana_address::address;
 
 entrypoint!(process);
@@ -16,9 +17,9 @@ pub fn process(_program_id: &Address, accounts: &mut [AccountView], _data: &[u8]
     };
 
     // Only the authority compiled into MY_SIGMABUFFER can write its buffers.
-    let buf = SigmaBuffer::from_account_view(buffer, &MY_SIGMABUFFER)?;
+    let table = SigmaBuffer::from_account_view(buffer, &MY_SIGMABUFFER)?;
 
-    if buf.data() != b"gm" {
+    if table.data() != b"gm" {
         return Err(ProgramError::InvalidAccountData);
     }
     Ok(())

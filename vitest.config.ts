@@ -2,12 +2,12 @@ import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
 
 export default defineConfig({
-    // The examples import the SDK by its package names (one SDK for now).
+    // The examples import the SDK by its package name.
     resolve: {
-        alias: {
-            "@blueshift-gg/nanobuffer": fileURLToPath(new URL("./sdk/ts/nanobuffer/index.ts", import.meta.url)),
-            "@blueshift-gg/sigmabuffer": fileURLToPath(new URL("./sdk/ts/sigmabuffer/index.ts", import.meta.url)),
-        },
+        alias: [
+            { find: "@blueshift-gg/nanobuffer/sigma", replacement: fileURLToPath(new URL("./sdk/ts/sigma.ts", import.meta.url)) },
+            { find: "@blueshift-gg/nanobuffer", replacement: fileURLToPath(new URL("./sdk/ts/index.ts", import.meta.url)) },
+        ],
     },
     test: {
         include: ["tests/**/*.test.ts"],

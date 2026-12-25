@@ -282,6 +282,23 @@
     "@solana/nominal-types" "8.7.0"
     "@solana/promises" "8.7.0"
 
+"@solana/kit-plugin-instruction-plan@0.23.0":
+  version "0.23.0"
+  resolved "https://registry.yarnpkg.com/@solana/kit-plugin-instruction-plan/-/kit-plugin-instruction-plan-0.23.0.tgz#ba00e20eb1d02efcbd8cca3acf28aedd324496aa"
+  integrity sha512-TjL2oL0fWPrzwxwbaaRaog66jDlDokVQ1+ONR9EdYiVeLYl797WqtEU3YF5D1im2DXrbrUO3Lf3XOr7h6Ok4SQ==
+
+"@solana/kit-plugin-rpc@0.23.0":
+  version "0.23.0"
+  resolved "https://registry.yarnpkg.com/@solana/kit-plugin-rpc/-/kit-plugin-rpc-0.23.0.tgz#b2910cefc9de4f2933452e61a8b501c4da45b6c7"
+  integrity sha512-BsCpiD2sm8XJGyhqSBHFZgm6mNslomAf1572DFt9eRb+GMb0jN5rdWTiDvoFcPn95h+Pe2GLx+F4AWsTWxrkjA==
+  dependencies:
+    "@solana/kit-plugin-instruction-plan" "0.23.0"
+
+"@solana/kit-plugin-signer@0.24.0":
+  version "0.24.0"
+  resolved "https://registry.yarnpkg.com/@solana/kit-plugin-signer/-/kit-plugin-signer-0.24.0.tgz#65508679fb1c8303f58cb638404ac5a9d91b94a5"
+  integrity sha512-kFdmLdJvpEwkLf3o2es30628ZI73/h1NRfcH7vAQtjewIhoWw77WUqLjXaWD/NJ72FN/nkGfQhAES625z+mdeQ==
+
 "@solana/kit@^8.6.0", "@solana/kit@^8.7.0":
   version "8.7.0"
   resolved "https://registry.yarnpkg.com/@solana/kit/-/kit-8.7.0.tgz#f86f462a69653cb90cc7d86e77662f42105fb3f7"

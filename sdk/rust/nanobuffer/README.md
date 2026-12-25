@@ -1,18 +1,13 @@
 # nanobuffer
 
-Read, write, assign and close [nanobuffer](https://github.com/blueshift-gg/nanobuffer) buffers from a [pinocchio](https://github.com/anza-xyz/pinocchio) program. `no_std`, zero-copy, never allocates.
-
-nanobuffer is the shared, permissionless buffer program at `Buffer3k6hFxooeC7KURTBGgbqxdMaFZfDtuiSpfmk1f`: any wallet can create a buffer, and each buffer stores its authority in its first 32 bytes.
+Write your Solana program as if transactions had no size limit. `no_std`, zero-copy reads, never allocates.
 
 ```rust
-use nanobuffer::NanoBuffer;
-
-let buf = NanoBuffer::from_account_view(account, &MY_AUTHORITY)?;
-if buf.data() != b"gm" {
-    return Err(ProgramError::InvalidAccountData);
-}
+let proof = Data::from_instruction(inline, accounts)?;
 ```
 
-`from_account_view` checks that nanobuffer owns the account and that its authority is the one you pass. `write`, `write_raw`, `assign` and `close` do the rest by CPI. See the [repository](https://github.com/blueshift-gg/nanobuffer) for the program reference and examples.
+`inline` is the rest of your instruction data and `accounts` the accounts after your own. A client that sends with `nano.write(data, build)` (npm `@blueshift-gg/nanobuffer`) puts the data inline when it fits the transaction, and in a buffer account when it doesn't. Your handler is the same either way.
+
+`NanoBuffer` and `SigmaBuffer` read a buffer alone and call the programs by CPI: see the [repository](https://github.com/blueshift-gg/nanobuffer#in-your-program).
 
 License: MIT

@@ -1,9 +1,7 @@
 /**
- * Both SDKs in one module, for this repo's website and tests. Published as
- * two packages: `@blueshift-gg/nanobuffer` (sdk/ts/nanobuffer) and
- * `@blueshift-gg/sigmabuffer` (sdk/ts/sigmabuffer), each with the shared core.
+ * @blueshift-gg/nanobuffer: write data of any size where a Solana program can read it,
+ * as input to your instructions or as an account that stays. For your own
+ * single-writer deployment, see `./sigma`.
  */
-export * from "./core";
-export * from "./nanobuffer/nanobuffer";
-export * from "./sigmabuffer/sigmabuffer";
-export * from "./sigmabuffer/loader";
+export { NANOBUFFER_ERRORS, NANOBUFFER_PROGRAM_ADDRESS } from "./program";
+export { BufferError, NanoBuffer, type Assign, type Buffer, type BufferOptions, type BufferRpc, type BufferTransaction, type Close, type Signers, type Transport, type Write, type WriteData, type WriteOptions, type WritePlan } from "./client";

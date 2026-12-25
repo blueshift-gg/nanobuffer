@@ -9,5 +9,5 @@ crate-type = ["cdylib", "lib"]
 
 [dependencies]
 pinocchio = { workspace = true }
-solana-address = { workspace = true }
+solana-sha256-hasher = "3"
 nanobuffer = { workspace = true }

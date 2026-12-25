@@ -11,4 +11,3 @@ crate-type = ["cdylib", "lib"]
 pinocchio = { workspace = true }
 solana-address = { workspace = true }
 nanobuffer = { workspace = true }
-sigmabuffer = { workspace = true }

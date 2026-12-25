@@ -2,14 +2,16 @@
  * The upgradeable BPF loader (loader v3) instructions needed to deploy a
  * program from anywhere, a browser included.
  */
-import { address, getAddressEncoder, getProgramDerivedAddress, type Address } from "@solana/addresses";
-import { addEncoderSizePrefix, getBytesEncoder, getStructEncoder, getU32Encoder, getU64Encoder } from "@solana/codecs";
-import { AccountRole } from "@solana/instructions";
-import { instruction, meta, SYSTEM_PROGRAM_ADDRESS, type AddressOrSigner, type BufferInstruction } from "../core";
+import { AccountRole, address, addEncoderSizePrefix, getAddressEncoder, getBytesEncoder, getProgramDerivedAddress, getStructEncoder, getU32Encoder, getU64Encoder, type AccountMeta, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
+import { meta, SYSTEM_PROGRAM_ADDRESS } from "./program";
+
+type AddressOrSigner = Address | TransactionSigner;
+type BufferInstruction = Instruction;
+const instruction = (programAddress: Address, accounts: AccountMeta[], data: ArrayLike<number>): Instruction => ({ programAddress, accounts, data: Uint8Array.from(data) });
 
 export const LOADER_V3_PROGRAM_ADDRESS = address("BPFLoaderUpgradeab1e11111111111111111111111");
-export const SYSVAR_RENT_ADDRESS = address("SysvarRent111111111111111111111111111111111");
-export const SYSVAR_CLOCK_ADDRESS = address("SysvarC1ock11111111111111111111111111111111");
+const SYSVAR_RENT_ADDRESS = address("SysvarRent111111111111111111111111111111111");
+const SYSVAR_CLOCK_ADDRESS = address("SysvarC1ock11111111111111111111111111111111");
 
 /** UpgradeableLoaderState::Buffer header: tag + Option<authority>. */
 export const LOADER_BUFFER_HEADER = 37;
@@ -74,25 +76,6 @@ export function getDeployWithMaxDataLenInstruction(input: {
     );
 }
 
-/**
- * Close a program: its ProgramData account's lamports go to `recipient`. The
- * program can never be redeployed at the same address, and any accounts it
- * still owns can never be changed or closed again.
- */
-export function getCloseProgramInstruction(input: { program: Address; programData: Address; recipient: Address; authority: AddressOrSigner }): BufferInstruction {
-    return instruction(
-        LOADER_V3_PROGRAM_ADDRESS,
-        [
-            meta(input.programData, AccountRole.WRITABLE),
-            meta(input.recipient, AccountRole.WRITABLE),
-            meta(input.authority, AccountRole.READONLY_SIGNER),
-            meta(input.program, AccountRole.WRITABLE),
-        ],
-        tagEncoder.encode({ tag: 5 }),
-    );
-}
-
-/** SetAuthority with no new authority: the program can never be upgraded or closed. */
 /** SetAuthority on a program: hands upgrades to `newAuthority`, which needn't sign, or, without one, makes the program immutable. */
 export function getSetUpgradeAuthorityInstruction(input: { programData: Address; authority: AddressOrSigner; newAuthority?: Address }): BufferInstruction {
     const accounts = [meta(input.programData, AccountRole.WRITABLE), meta(input.authority, AccountRole.READONLY_SIGNER)];
@@ -100,7 +83,11 @@ export function getSetUpgradeAuthorityInstruction(input: { programData: Address;
     return instruction(LOADER_V3_PROGRAM_ADDRESS, accounts, tagEncoder.encode({ tag: 4 }));
 }
 
-/** SetAuthority with no new authority: the program can never change or be closed. */
-export function getMakeImmutableInstruction(input: { programData: Address; authority: AddressOrSigner }): BufferInstruction {
-    return getSetUpgradeAuthorityInstruction(input);
+
+/** Compute Budget SetComputeUnitLimit. */
+export function getSetComputeUnitLimitInstruction(units: number): Instruction {
+    const data = new Uint8Array(5);
+    data[0] = 2;
+    new DataView(data.buffer).setUint32(1, units, true);
+    return { programAddress: address("ComputeBudget111111111111111111111111111111"), accounts: [], data };
 }
