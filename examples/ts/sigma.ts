@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createClient } from "@solana/kit";
 import { solanaRpc } from "@solana/kit-plugin-rpc";
 import { signerFromFile } from "@solana/kit-plugin-signer";
-import { getCloseInstruction, upload } from "@blueshift-gg/nanobuffer";
+import { withBuffer } from "@blueshift-gg/nanobuffer";
 import { getSigmaBufferDeployment } from "@blueshift-gg/nanobuffer/sigma";
 
 const client = await createClient()
@@ -19,8 +19,7 @@ console.log("program", program);
 // A program can be called from the slot after its deploy.
 await new Promise((resolve) => setTimeout(resolve, 1000));
 
-const buffer = await upload(client, readFileSync(process.argv[2]!), { program });
-console.log("buffer", buffer);
-
-await client.sendTransaction(getCloseInstruction({ buffer, authority: client.payer, program }));
+await withBuffer(client, readFileSync(process.argv[2]!), { program }, async (buffer) => {
+    console.log("uploaded to", buffer.address);
+});
 console.log("closed");

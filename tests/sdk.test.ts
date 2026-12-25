@@ -15,7 +15,7 @@ import {
     type TransactionVersion,
 } from "@solana/kit";
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { NANOBUFFER_PROGRAM_ADDRESS, UploadError, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, upload, type UploadPlan, type UploadTransaction } from "../sdk/ts/index";
+import { NANOBUFFER_PROGRAM_ADDRESS, UploadError, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, uploadAndKeep, withBuffer, type UploadPlan, type UploadTransaction } from "../sdk/ts/index";
 import { SIGMABUFFER_DEPOSIT, getSigmaBufferAuthority, getSigmaBufferDeployment, getSigmaBufferProgram } from "../sdk/ts/sigma";
 
 const randomAddress = (): Address => getAddressDecoder().decode(randomBytes(32));
@@ -39,28 +39,28 @@ describe("nanobuffer SDK", () => {
     const sigma = randomAddress();
 
     it("encodes the instructions of both programs", () => {
-        const w = getWriteInstruction({ buffer, authority, offset: 0x030201, bytes: Uint8Array.of(9, 8) });
+        const w = getWriteInstruction({ address: buffer, authority, offset: 0x030201, bytes: Uint8Array.of(9, 8) });
         expect([...w.data]).to.deep.equal([9, 8, 0x21, 2, 3, 0]); // tag = offset + 32
         expect(w.programAddress).to.equal("Buffer3k6hFxooeC7KURTBGgbqxdMaFZfDtuiSpfmk1f");
         expect(w.accounts.map((a) => [a.address, a.role])).to.deep.equal([[buffer, 1], [authority, 3]]);
-        expect(getCloseInstruction({ buffer, authority }).data.length).to.equal(0);
+        expect(getCloseInstruction({ address: buffer, authority }).data.length).to.equal(0);
         const newAuthority = randomAddress();
-        const assign = getAssignInstruction({ buffer, authority, newAuthority });
+        const assign = getAssignInstruction({ address: buffer, authority, newAuthority });
         expect([...assign.data]).to.deep.equal([0]);
         expect(assign.accounts.map((a) => [a.address, a.role])).to.deep.equal([[buffer, 1], [authority, 3], [newAuthority, 0]]);
-        expect(() => getWriteInstruction({ buffer, authority, offset: 2 ** 32 - 32, bytes: new Uint8Array() })).to.throw(RangeError);
-        expect(getWriteInstruction({ buffer, authority, offset: 2 ** 32 - 33, bytes: new Uint8Array() }).data.length).to.equal(4);
+        expect(() => getWriteInstruction({ address: buffer, authority, offset: 2 ** 32 - 32, bytes: new Uint8Array() })).to.throw(RangeError);
+        expect(getWriteInstruction({ address: buffer, authority, offset: 2 ** 32 - 33, bytes: new Uint8Array() }).data.length).to.equal(4);
 
-        const s = getWriteInstruction({ buffer, authority, program: sigma, offset: 0x030201, bytes: Uint8Array.of(9, 8) });
+        const s = getWriteInstruction({ address: buffer, authority, program: sigma, offset: 0x030201, bytes: Uint8Array.of(9, 8) });
         expect([...s.data]).to.deep.equal([9, 8, 1, 2, 3, 0]); // tag = offset
         expect(s.programAddress).to.equal(sigma);
-        expect(getCloseInstruction({ buffer, authority, program: sigma }).data.length).to.equal(0);
-        expect(() => getWriteInstruction({ buffer, authority, program: sigma, offset: 2 ** 32, bytes: new Uint8Array() })).to.throw(RangeError);
+        expect(getCloseInstruction({ address: buffer, authority, program: sigma }).data.length).to.equal(0);
+        expect(() => getWriteInstruction({ address: buffer, authority, program: sigma, offset: 2 ** 32, bytes: new Uint8Array() })).to.throw(RangeError);
     });
 
     it("only attaches a signer where one signs", async () => {
         const signer = await generateKeyPairSigner();
-        const w = getWriteInstruction({ buffer, authority: signer, offset: 0, bytes: new Uint8Array() });
+        const w = getWriteInstruction({ address: buffer, authority: signer, offset: 0, bytes: new Uint8Array() });
         expect(w.accounts[0]).to.deep.equal({ address: buffer, role: 1 });
         expect(w.accounts[1]).to.deep.equal({ address: signer.address, role: 3, signer });
     });
@@ -168,7 +168,7 @@ describe("nanobuffer SDK", () => {
             let dropping = 0.2;
             const net = chain(plan, owner, (m) => !net.isCreate(m) && Math.random() < dropping);
             const progress: number[] = [];
-            const address = await upload(net, data, { authority, program, onProgress: (p) => progress.push(p.written / p.total) });
+            const address = (await uploadAndKeep(net, data, { authority, program, onProgress: (p) => progress.push(p.written / p.total) })).address;
             expect(address).to.equal(plan.address);
             expect(net.sent.length).to.be.greaterThan(plan.writes.length);
             expect(net.sent.filter(net.isCreate).length).to.equal(1);
@@ -178,7 +178,7 @@ describe("nanobuffer SDK", () => {
             // Again: the same buffer, already complete, nothing sent.
             net.sent.length = 0;
             dropping = 0;
-            expect(await upload(net, data, { authority, program })).to.equal(address);
+            expect((await uploadAndKeep(net, data, { authority, program })).address).to.equal(address);
             expect(net.sent.length).to.equal(0);
         }
     });
@@ -191,7 +191,7 @@ describe("nanobuffer SDK", () => {
             await net.send(plan.create);
             await net.send(plan.writes[2]!);
             net.sent.length = 0;
-            await upload(net, data, { authority, program });
+            await uploadAndKeep(net, data, { authority, program });
             expect(net.sent.some(net.isCreate)).to.equal(false);
             expect(net.sent.length).to.equal(plan.writes.length - 2);
             expect(plan.missing((await net.read())!)).to.deep.equal([]);
@@ -204,18 +204,19 @@ describe("nanobuffer SDK", () => {
         const failure = (p: Promise<unknown>) => p.then(() => null, (e) => e as UploadError);
 
         const noCreate = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, (m) => noCreate.isCreate(m));
-        const create = await failure(upload(noCreate, data, { authority }));
+        const create = await failure(uploadAndKeep(noCreate, data, { authority }));
         expect([create?.reason, create?.address, (create?.cause as Error).message]).to.deep.equal(["create", plan.address, "dropped"]);
 
         const wrongSize = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, () => false);
         wrongSize.set(new Uint8Array(9_000 + 33));
-        expect((await failure(upload(wrongSize, data, { authority })))?.reason).to.equal("size");
+        expect((await failure(uploadAndKeep(wrongSize, data, { authority })))?.reason).to.equal("size");
 
         const noWrites = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, (m) => !noWrites.isCreate(m));
-        const incomplete = await failure(upload(noWrites, data, { authority }));
+        const incomplete = await failure(uploadAndKeep(noWrites, data, { authority }));
         expect(incomplete).to.be.instanceOf(UploadError);
-        expect([incomplete?.reason, incomplete?.address]).to.deep.equal(["incomplete", plan.address]);
-        expect(noWrites.sent.length).to.equal(1 + 6 * (plan.writes.length - 1)); // create, first send, 5 resends
+        expect([incomplete?.reason, incomplete?.address, (incomplete?.cause as Error).message]).to.deep.equal(["incomplete", plan.address, "dropped"]);
+        expect(incomplete?.message).to.contain("SOL");
+        expect(noWrites.sent.length).to.equal(1 + 3 * (plan.writes.length - 1)); // create, first send, 2 more that land nothing
     });
 
     it("limits the transactions in flight", async () => {
@@ -230,7 +231,7 @@ describe("nanobuffer SDK", () => {
             inFlight--;
             return net.send(m);
         };
-        await upload({ send, read: net.read }, data, { authority, concurrency: 3 });
+        await uploadAndKeep({ send, read: net.read }, data, { authority, concurrency: 3 });
         expect(peak).to.equal(3);
     });
 

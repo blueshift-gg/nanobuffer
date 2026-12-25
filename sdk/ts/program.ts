@@ -41,7 +41,7 @@ export const headerSize = (program?: Address) => (program === undefined || progr
 type BufferInstruction = Instruction & { accounts: (AccountMeta | AccountSignerMeta)[]; data: Uint8Array };
 
 export interface BufferAccounts {
-    buffer: Address;
+    address: Address;
     /** The buffer's authority. A `TransactionSigner` signs when Kit signs the transaction. */
     authority: Address | TransactionSigner;
     /** Your sigmabuffer deployment. Default: nanobuffer. */
@@ -58,7 +58,7 @@ export function meta(account: Address | TransactionSigner, role: AccountRole): A
 
 const bufferInstruction = (input: BufferAccounts, data: ArrayLike<number>, extra: AccountMeta[] = []): BufferInstruction => ({
     programAddress: input.program ?? NANOBUFFER_PROGRAM_ADDRESS,
-    accounts: [meta(input.buffer, AccountRole.WRITABLE), meta(input.authority, AccountRole.WRITABLE_SIGNER), ...extra],
+    accounts: [meta(input.address, AccountRole.WRITABLE), meta(input.authority, AccountRole.WRITABLE_SIGNER), ...extra],
     data: Uint8Array.from(data),
 });
 
@@ -85,7 +85,7 @@ export function getCloseInstruction(input: BufferAccounts): BufferInstruction {
     return bufferInstruction(input, []);
 }
 
-/** Hands a nanobuffer buffer to `newAuthority`, which needn't sign. sigmabuffer has no Assign. */
+/** Hands a nanobuffer buffer to `newAuthority`, which needn't sign: a buffer's authority says who controls it, not who wrote it. sigmabuffer has no Assign. */
 export function getAssignInstruction(input: Omit<BufferAccounts, "program"> & { newAuthority: Address }): BufferInstruction {
     return bufferInstruction(input, [0], [{ address: input.newAuthority, role: AccountRole.READONLY }]);
 }

@@ -5,10 +5,13 @@
  */
 import {
     appendTransactionMessageInstructions,
+    compileTransaction,
     createAddressWithSeed,
     createTransactionMessage,
     fetchEncodedAccount,
     getAddressEncoder,
+    getBase64EncodedWireTransaction,
+    setTransactionMessageLifetimeUsingBlockhash,
     getTransactionMessageSize,
     getTransactionMessageSizeLimit,
     setTransactionMessageComputeUnitLimit,
@@ -22,7 +25,13 @@ import {
     type ClientWithRpc,
     type Base58EncodedBytes,
     type GetAccountInfoApi,
+    type GetBlockHeightApi,
+    type GetLatestBlockhashApi,
     type GetProgramAccountsApi,
+    type GetSignatureStatusesApi,
+    type SendTransactionApi,
+    type Signature,
+    type Transaction,
     type Rpc,
     type Instruction,
     type TransactionMessage,
@@ -30,7 +39,7 @@ import {
     type TransactionSigner,
     type TransactionVersion,
 } from "@solana/kit";
-import { createAccountWithSeed, getWriteInstruction, headerSize, NANOBUFFER_PROGRAM_ADDRESS, rentExemption, toAddress } from "./program";
+import { createAccountWithSeed, getCloseInstruction, getWriteInstruction, headerSize, NANOBUFFER_PROGRAM_ADDRESS, rentExemption, toAddress, type BufferAccounts } from "./program";
 
 /** One transaction of an upload: a Kit transaction message with its fee payer and exact limits set. */
 export type UploadTransaction = TransactionMessage & TransactionMessageWithFeePayer;
@@ -64,6 +73,8 @@ export interface UploadPlan {
     create: UploadTransaction;
     /** `writes[i]` writes chunk `i`. Send them in any order, in parallel, as often as needed. */
     writes: UploadTransaction[];
+    /** Closes the buffer: the deposit goes back to the authority. */
+    close: UploadTransaction;
     /** The chunks whose bytes are not in the account yet. Throws if the account is not this buffer's size. */
     missing(accountData: Uint8Array): number[];
 }
@@ -74,9 +85,10 @@ export class UploadError extends Error {
         /**
          * - `"create"`: the buffer could not be created; `cause` is the transaction's error.
          * - `"size"`: an account of another size is at the buffer's address; choose another `seed`.
-         * - `"incomplete"`: chunks are still missing after every resend; upload again to carry on.
+         * - `"incomplete"`: chunks are still missing and sending them again landed nothing; `cause` is the last error. Run the same call again to carry on, or close the buffer.
+         * - `"close"`: the buffer could not be closed; `cause` is the transaction's error. Close it to get the deposit back.
          */
-        readonly reason: "create" | "size" | "incomplete",
+        readonly reason: "create" | "size" | "incomplete" | "close",
         /** The buffer account. Unless the reason is `"create"`, it exists and holds a deposit only its authority can reclaim, by closing it. */
         readonly address: Address,
         message: string,
@@ -111,8 +123,8 @@ function writeUnits(n: number, nano: boolean, claimedBy?: Address): number {
 /**
  * Plans an upload without sending anything: the buffer's address, and one
  * ready transaction message per step. Use it to sign and send yourself, for
- * example to sign many chunks with one wallet approval; `upload` does the
- * same steps with a client.
+ * example with a wallet library of your own; `withBuffer` does the same
+ * steps with a client.
  */
 export async function planUpload(data: Uint8Array, options: PlanOptions): Promise<UploadPlan> {
     const program = options.program ?? NANOBUFFER_PROGRAM_ADDRESS;
@@ -139,7 +151,7 @@ export async function planUpload(data: Uint8Array, options: PlanOptions): Promis
         const limited = setTransactionMessageLoadedAccountsDataSizeLimit(loaded, setTransactionMessageComputeUnitLimit(total, m));
         return price ? setTransactionMessageComputeUnitPrice(price, limited) : limited;
     };
-    const write = (offset: number, bytes: Uint8Array) => getWriteInstruction({ buffer: address, authority, program, offset, bytes });
+    const write = (offset: number, bytes: Uint8Array) => getWriteInstruction({ address, authority, program, offset, bytes });
     const createMessage = (bytes: Uint8Array) =>
         message(
             [createAccountWithSeed({ payer, newAccount: address, base: authority, seed, lamports: deposit, space: size, owner: program }), write(0, bytes)],
@@ -167,6 +179,7 @@ export async function planUpload(data: Uint8Array, options: PlanOptions): Promis
         deposit,
         create: createMessage(chunks[0]!.bytes),
         writes: chunks.map((c) => writeMessage(c.offset, c.bytes)),
+        close: message([getCloseInstruction({ address, authority, program })], header ? 29 : 28),
         missing(accountData) {
             if (accountData.length !== size) throw new UploadError("size", address, `${address} holds ${accountData.length} bytes, not the ${size} this upload needs`);
             return chunks.flatMap((c, i) => (c.bytes.every((b, k) => accountData[header + c.offset + k] === b) ? [] : [i]));
@@ -174,9 +187,9 @@ export async function planUpload(data: Uint8Array, options: PlanOptions): Promis
     };
 }
 
-/** A Kit client: `createClient().use(payer(signer)).use(solanaRpc({ rpcUrl }))`. */
+/** A Kit client: `createClient().use(payer(signer)).use(solanaRpc({ rpcUrl }))`. Its payer signs; only its `rpc` is called. */
 export type KitClient = ClientWithPayer &
-    ClientWithRpc<GetAccountInfoApi> & { sendTransaction(transaction: UploadTransaction): Promise<unknown> };
+    ClientWithRpc<GetAccountInfoApi & GetBlockHeightApi & GetLatestBlockhashApi & GetSignatureStatusesApi & SendTransactionApi>;
 
 /** Any other way to reach the network. */
 export interface Transport {
@@ -187,66 +200,187 @@ export interface Transport {
 }
 
 export interface UploadOptions extends Partial<PlanOptions> {
-    /** Most transactions in flight at once. Default 10. */
+    /** Most transactions being sent at once. Default 10. */
     concurrency?: number;
     /** Called after each look at the account, with the bytes in place so far. */
     onProgress?: (progress: { written: number; total: number }) => void;
 }
 
-/** Times the missing chunks are sent again before giving up. */
-const RESENDS = 5;
+/** Transactions signed at once: what lands within one blockhash's lifetime, and one wallet approval. */
+const BATCH = 150;
+/** Batches in a row that may land nothing before the upload gives up. */
+const STALLS = 2;
+
+/** Sends a batch, the first transaction before the others if `firstAlone`. Resolves to the last error, if any; rejects if nothing could be signed. */
+type SendAll = (transactions: UploadTransaction[], firstAlone?: boolean) => Promise<unknown>;
+
+async function pool<T>(items: T[], concurrency: number, run: (item: T) => Promise<unknown>) {
+    let next = 0;
+    const worker = async () => {
+        while (next < items.length) await run(items[next++]!);
+    };
+    await Promise.all(Array.from({ length: concurrency }, worker));
+}
+
+const viaTransport = ({ send }: Transport, concurrency: number): SendAll => async (transactions, firstAlone) => {
+    let failure: unknown;
+    const one = (transaction: UploadTransaction) => send(transaction).catch((e: unknown) => void (failure = e ?? new Error("send rejected")));
+    if (firstAlone) await one(transactions[0]!);
+    if (!failure) await pool(transactions.slice(firstAlone ? 1 : 0), concurrency, one);
+    return failure;
+};
+
+/** Every transaction goes to the signer in one call, so a wallet asks once per batch. */
+async function signAll(signer: TransactionSigner, transactions: Transaction[]): Promise<Transaction[]> {
+    if ("modifyAndSignTransactions" in signer) return [...(await signer.modifyAndSignTransactions(transactions as never))];
+    if (!("signTransactions" in signer)) throw new Error(`${signer.address} only signs and sends; uploading needs a signer that returns what it signed`);
+    const signatures = await signer.signTransactions(transactions as never[]);
+    return transactions.map((transaction, i) => ({ ...transaction, signatures: { ...transaction.signatures, ...signatures[i] } }));
+}
+
+const viaKit = ({ rpc }: KitClient, signers: TransactionSigner[], concurrency: number): SendAll => async (messages, firstAlone) => {
+    const { value: lifetime } = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send();
+    let transactions: Transaction[] = messages.map((message) => compileTransaction(setTransactionMessageLifetimeUsingBlockhash(lifetime, message) as never));
+    for (const signer of signers) transactions = await signAll(signer, transactions);
+
+    let failure: unknown;
+    /** Sends, then waits until each transaction is confirmed, has failed, or can no longer land. */
+    const land = async (batch: Transaction[]) => {
+        let pending: Signature[] = [];
+        await pool(batch, concurrency, (transaction) =>
+            rpc
+                .sendTransaction(getBase64EncodedWireTransaction(transaction), { encoding: "base64", preflightCommitment: "confirmed" })
+                .send()
+                .then((signature) => pending.push(signature), (e: unknown) => void (failure = e)),
+        );
+        while (pending.length) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            const still: Signature[] = [];
+            for (let at = 0; at < pending.length; at += 256) {
+                const page = pending.slice(at, at + 256);
+                const { value } = await rpc.getSignatureStatuses(page).send();
+                value.forEach((status, i) => {
+                    if (status?.err) failure = status.err;
+                    else if (!status || status.confirmationStatus === "processed") still.push(page[i]!);
+                });
+            }
+            pending = still;
+            if (pending.length && (await rpc.getBlockHeight({ commitment: "confirmed" }).send()) > lifetime.lastValidBlockHeight) {
+                failure ??= new Error(`${pending.length} transactions expired before they landed`);
+                break;
+            }
+        }
+    };
+    if (firstAlone) await land(transactions.slice(0, 1));
+    if (!failure) await land(transactions.slice(firstAlone ? 1 : 0));
+    return failure;
+};
+
+const sol = (lamports: bigint) => `${Number(lamports) / 1e9} SOL`;
+
+/** The upload and its way to the network, shared by `withBuffer` and `uploadAndKeep`. */
+async function start(client: KitClient | Transport, data: Uint8Array, options: UploadOptions) {
+    const kit = "rpc" in client ? client : undefined;
+    const authority = options.authority ?? kit!.payer;
+    const payer = options.payer ?? kit?.payer ?? authority;
+    const plan = await planUpload(data, { ...options, authority, payer });
+    const { address } = plan;
+    const concurrency = options.concurrency ?? 10;
+    const read: Transport["read"] = kit
+        ? async (address) => {
+              const account = await fetchEncodedAccount(kit.rpc, address, { commitment: "confirmed" });
+              return account.exists ? (account.data as Uint8Array) : null;
+          }
+        : (client as Transport).read;
+    const signers = [payer, authority].filter((who): who is TransactionSigner => typeof who !== "string").filter((signer, i, all) => all.findIndex((other) => other.address === signer.address) === i);
+    const sendAll = kit ? viaKit(kit, signers, concurrency) : viaTransport(client as Transport, concurrency);
+    const buffer: BufferAccounts = { address, authority, ...(options.program && { program: options.program }) };
+    const held = `${address} holds ${sol(plan.deposit)}: run the same call again to carry on, or close it`;
+
+    const upload = async () => {
+        let account = await read(address);
+        for (let stalls = 0; ; ) {
+            const missing = account ? plan.missing(account) : plan.writes.map((_, i) => i).slice(1);
+            if (account) {
+                const left = missing.reduce((n, i) => n + chunkLength(plan.writes[i]!, options.program ?? NANOBUFFER_PROGRAM_ADDRESS), 0);
+                options.onProgress?.({ written: data.length - left, total: data.length });
+                if (missing.length === 0) return;
+            }
+            const writes = missing.slice(0, BATCH - 1).map((i) => plan.writes[i]!);
+            // The create carries the first write: alone, anyone could claim the new account.
+            const failure = await sendAll(account ? writes : [plan.create, ...writes], !account).catch((e: unknown) => {
+                throw account ? new UploadError("incomplete", address, `nothing was signed. ${held}`, { cause: e }) : new UploadError("create", address, `the buffer ${address} wasn't created`, { cause: e });
+            });
+            const now = await read(address);
+            if (!now) throw new UploadError(account ? "incomplete" : "create", address, account ? `the buffer ${address} was closed during the upload` : `the buffer ${address} wasn't created`, { cause: failure });
+            stalls = account && plan.missing(now).length === missing.length ? stalls + 1 : 0;
+            if (stalls === STALLS) throw new UploadError("incomplete", address, `${missing.length} of ${plan.writes.length} chunks are still missing. ${held}`, { cause: failure });
+            account = now;
+        }
+    };
+    /** Closes the buffer unless it is already gone. Resolves to the error if it is still there afterwards. */
+    const close = async () => {
+        if (!(await read(address))) return;
+        const failure = await sendAll([plan.close]).catch((e: unknown) => e);
+        if (await read(address)) return new UploadError("close", address, `the buffer wasn't closed. ${address} holds ${sol(plan.deposit)} until its authority closes it`, { cause: failure });
+    };
+    return { buffer, upload, close };
+}
 
 /**
- * Puts `data` in a buffer account and resolves to its address once every
- * byte is there. Safe to run again: it finds the same buffer (see `seed`)
- * and sends only what is missing.
+ * Lends you a buffer holding `data`: uploads it, runs `use`, closes the
+ * buffer, and resolves to what `use` returned. The deposit comes back
+ * whether `use` returns or throws, and it is fine for `use` to close the
+ * buffer itself, in the transaction that reads it.
  *
- * With a Kit client, the client's payer pays and is the authority unless
- * you pass another. With a `Transport`, pass `authority`.
+ * - If `use` throws, the buffer is closed and the same error is thrown.
+ * - If the close fails, an `UploadError` with reason `"close"` names the
+ *   buffer still holding the deposit.
+ * - If the upload gives up, `use` never runs and the buffer is kept, so the
+ *   same call carries on where it stopped: it finds the same buffer (see
+ *   `seed`) and sends only what is missing.
+ *
+ * With a Kit client, the client's payer pays and is the authority unless you
+ * pass another, and each batch of up to 150 transactions is signed in one
+ * call. With a `Transport`, pass `authority`.
  */
-export async function upload(client: KitClient, data: Uint8Array, options?: UploadOptions): Promise<Address>;
-export async function upload(transport: Transport, data: Uint8Array, options: UploadOptions & Pick<PlanOptions, "authority">): Promise<Address>;
-export async function upload(client: KitClient | Transport, data: Uint8Array, options: UploadOptions = {}): Promise<Address> {
-    const kit = "sendTransaction" in client ? client : undefined;
-    const { send, read }: Transport = kit
-        ? {
-              send: (transaction) => kit.sendTransaction(transaction),
-              read: async (address) => {
-                  const account = await fetchEncodedAccount(kit.rpc, address, { commitment: "confirmed" });
-                  return account.exists ? (account.data as Uint8Array) : null;
-              },
-          }
-        : (client as Transport);
-    const plan = await planUpload(data, { ...options, authority: options.authority ?? kit!.payer, payer: kit?.payer ?? options.payer });
-    const sendAll = async (transactions: UploadTransaction[]) => {
-        let next = 0;
-        const worker = async () => {
-            while (next < transactions.length) await send(transactions[next++]!).catch(() => {}); // the account says what landed
-        };
-        await Promise.all(Array.from({ length: options.concurrency ?? 10 }, worker));
-    };
+export async function withBuffer<T>(client: KitClient, data: Uint8Array, use: (buffer: BufferAccounts) => T | Promise<T>): Promise<T>;
+export async function withBuffer<T>(client: KitClient, data: Uint8Array, options: UploadOptions, use: (buffer: BufferAccounts) => T | Promise<T>): Promise<T>;
+export async function withBuffer<T>(transport: Transport, data: Uint8Array, options: UploadOptions & Pick<PlanOptions, "authority">, use: (buffer: BufferAccounts) => T | Promise<T>): Promise<T>;
+export async function withBuffer<T>(client: KitClient | Transport, data: Uint8Array, ...rest: [UploadOptions, (buffer: BufferAccounts) => T | Promise<T>] | [(buffer: BufferAccounts) => T | Promise<T>]): Promise<T> {
+    const [options, use] = rest.length === 2 ? rest : [{}, rest[0]];
+    const { buffer, upload, close } = await start(client, data, options);
+    await upload();
+    let result: T;
+    try {
+        result = await use(buffer);
+    } catch (error) {
+        const unclosed = await close();
+        if (unclosed && error instanceof Error && error.cause === undefined) error.cause = unclosed;
+        throw error;
+    }
+    const unclosed = await close();
+    if (unclosed) throw unclosed;
+    return result;
+}
 
-    let account = await read(plan.address);
-    if (!account) {
-        const failure = await send(plan.create).then(() => undefined, (e: unknown) => e ?? new Error("send rejected"));
-        account = await read(plan.address);
-        if (!account) throw new UploadError("create", plan.address, `the buffer ${plan.address} wasn't created`, { cause: failure });
-    }
-    for (let round = 0; ; round++) {
-        const missing = plan.missing(account);
-        const left = missing.reduce((n, i) => n + chunkLength(plan.writes[i]!, options.program ?? NANOBUFFER_PROGRAM_ADDRESS), 0);
-        options.onProgress?.({ written: data.length - left, total: data.length });
-        if (missing.length === 0) return plan.address;
-        if (round > RESENDS) throw new UploadError("incomplete", plan.address, `${missing.length} of ${plan.writes.length} chunks are still missing from ${plan.address}`);
-        await sendAll(missing.map((i) => plan.writes[i]!));
-        account = await read(plan.address);
-        if (!account) throw new UploadError("incomplete", plan.address, `the buffer ${plan.address} was closed during the upload`);
-    }
+/**
+ * Uploads `data` like `withBuffer`, and leaves the buffer open: it holds
+ * its deposit until you close it. Resolves, once every byte is there, to
+ * what the instruction builders take: `getCloseInstruction(buffer)`.
+ */
+export async function uploadAndKeep(client: KitClient, data: Uint8Array, options?: UploadOptions): Promise<BufferAccounts>;
+export async function uploadAndKeep(transport: Transport, data: Uint8Array, options: UploadOptions & Pick<PlanOptions, "authority">): Promise<BufferAccounts>;
+export async function uploadAndKeep(client: KitClient | Transport, data: Uint8Array, options: UploadOptions = {}): Promise<BufferAccounts> {
+    const { buffer, upload } = await start(client, data, options);
+    await upload();
+    return buffer;
 }
 
 /**
  * Every open buffer of `authority`, largest first: each holds a deposit until
- * it is closed. With `program`, every buffer of that sigmabuffer, which all
+ * it is closed. A process killed mid-upload cannot clean up after itself;
+ * this finds what it left. With `program`, every buffer of that sigmabuffer, which all
  * belong to its one authority.
  */
 export async function findBuffers(rpc: Rpc<GetProgramAccountsApi>, input: { authority: Address; program?: Address }): Promise<{ address: Address; size: number; deposit: bigint }[]> {

@@ -14,7 +14,7 @@ import { address, createClient, createKeyPairSignerFromBytes, generateKeyPairSig
 import { solanaRpc } from "@solana/kit-plugin-rpc";
 import { payer } from "@solana/kit-plugin-signer";
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { UploadError, findBuffers, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, upload, type UploadTransaction } from "../sdk/ts/index";
+import { UploadError, findBuffers, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, uploadAndKeep, withBuffer, type BufferAccounts, type UploadTransaction } from "../sdk/ts/index";
 import { getSigmaBufferAuthority, getSigmaBufferDeployment } from "../sdk/ts/sigma";
 
 const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8899";
@@ -48,7 +48,7 @@ for (const [name, program] of [["nanobuffer", undefined], ["sigmabuffer", SIGMA_
         it("uploads with a Kit client, consumes exactly the compute it asked for, and closes with web3.js", async () => {
             const data = new Uint8Array(randomBytes(100_000));
             const options = { program, version, computeUnitPrice: 1_000n };
-            const buffer = await upload(client, data, options);
+            const buffer = (await uploadAndKeep(client, data, options)).address;
 
             const onChain = (await accountData(buffer))!;
             const header = program ? 0 : 32;
@@ -64,7 +64,7 @@ for (const [name, program] of [["nanobuffer", undefined], ["sigmabuffer", SIGMA_
             expect(tx?.meta?.computeUnitsConsumed).toBe(BigInt(getTransactionMessageComputeUnitLimit(plan.writes[1]!)!));
 
             expect((await findBuffers(client.rpc, { authority: signer.address, program })).map((b) => b.address)).toContain(buffer);
-            await web3Send({ instructions: [getCloseInstruction({ buffer, authority: signer.address, program })], version: 0 });
+            await web3Send({ instructions: [getCloseInstruction({ address: buffer, authority: signer.address, program })], version: 0 });
             expect(await accountData(buffer)).toBeNull();
         });
     });
@@ -73,11 +73,90 @@ describe("e2e: any client", () => {
     it("uploads through send and read functions built on web3.js", async () => {
         const data = new Uint8Array(randomBytes(30_000));
         for (const program of [undefined, SIGMA_PROGRAM]) {
-            const buffer = await upload({ send: web3Send, read: accountData }, data, { authority: signer.address, program });
+            const buffer = (await uploadAndKeep({ send: web3Send, read: accountData }, data, { authority: signer.address, program })).address;
             expect(Buffer.from((await accountData(buffer))!.subarray(program ? 0 : 32)).equals(Buffer.from(data))).toBe(true);
-            await client.sendTransaction(getCloseInstruction({ buffer, authority: signer, program }));
+            await client.sendTransaction(getCloseInstruction({ address: buffer, authority: signer, program }));
             expect(await accountData(buffer)).toBeNull();
         }
+    });
+});
+
+describe("e2e: a lent buffer", () => {
+    const data = () => new Uint8Array(randomBytes(20_000));
+
+    it("is uploaded with one signing call, handed to the caller, and closed afterwards", async () => {
+        const calls: number[] = [];
+        const counting = { address: signer.address, signTransactions: (txs: any) => (calls.push(txs.length), signer.signTransactions(txs)) };
+        const bytes = data();
+        const result = await withBuffer(clientFor(counting as KeyPairSigner), bytes, { version: 0 }, async (buffer) => {
+            expect(Buffer.from((await accountData(buffer.address))!.subarray(32)).equals(Buffer.from(bytes))).toBe(true);
+            return buffer.address;
+        });
+        // One call signed the create and every write, one more the close.
+        expect(calls).toEqual([(await planUpload(bytes, { authority: signer, version: 0 })).writes.length, 1]);
+        expect(await accountData(result)).toBeNull();
+    });
+
+    it("is closed when the caller's code throws, and the same error comes out", async () => {
+        const boom = new Error("boom");
+        let address: Address;
+        await expect(withBuffer(client, data(), (buffer) => ((address = buffer.address), Promise.reject(boom)))).rejects.toBe(boom);
+        expect(await accountData(address!)).toBeNull();
+        expect(boom.cause).toBeUndefined();
+    });
+
+    it("may be closed by the caller's own transaction", async () => {
+        for (const program of [undefined, SIGMA_PROGRAM]) {
+            const address = await withBuffer(client, data(), { program }, async (buffer) => {
+                await client.sendTransaction(getCloseInstruction(buffer));
+                return buffer.address;
+            });
+            expect(await accountData(address)).toBeNull();
+        }
+    });
+
+    it("names the buffer that still holds the deposit when the close fails", async () => {
+        const next = await generateKeyPairSigner();
+        // The caller hands the buffer to another key, so the lender can no longer close it.
+        const giveAway = (buffer: BufferAccounts) => client.sendTransaction(getAssignInstruction({ ...buffer, newAuthority: next.address }));
+        const error: UploadError = await withBuffer(client, data(), giveAway).then(() => null as never, (e) => e);
+        expect(error).toBeInstanceOf(UploadError);
+        expect(error.reason).toBe("close");
+        expect(error.message).toContain("SOL");
+        expect(error.cause).toBeTruthy();
+        expect(await accountData(error.address)).not.toBeNull();
+        await client.sendTransaction(getCloseInstruction({ address: error.address, authority: next }));
+
+        // The caller's error still wins; the failed close is its cause.
+        const boom = new Error("boom");
+        const both = await withBuffer(client, data(), async (buffer) => {
+            await giveAway(buffer);
+            throw boom;
+        }).then(() => null as never, (e) => e);
+        expect(both).toBe(boom);
+        expect((boom.cause as UploadError).reason).toBe("close");
+        await client.sendTransaction(getCloseInstruction({ address: (boom.cause as UploadError).address, authority: next }));
+    });
+
+    it("is kept when the upload gives up, so the same call carries on", async () => {
+        const bytes = data();
+        let used = 0;
+        const flaky = { read: accountData, send: (m: UploadTransaction) => (m.instructions.some((ix) => ix.programAddress === "11111111111111111111111111111111") ? web3Send(m) : Promise.reject(new Error("offline"))) };
+        const error: UploadError = await withBuffer(flaky, bytes, { authority: signer.address }, () => used++).then(() => null as never, (e) => e);
+        expect([error.reason, (error.cause as Error).message, used]).toEqual(["incomplete", "offline", 0]);
+        expect(error.message).toContain("SOL");
+        expect(await accountData(error.address)).not.toBeNull();
+        expect(await withBuffer(client, bytes, (buffer) => buffer.address)).toBe(error.address);
+        expect(await accountData(error.address)).toBeNull();
+    });
+
+    it("fails at once, with the reason, when the payer cannot fund the buffer", async () => {
+        const broke = clientFor(await generateKeyPairSigner());
+        const started = Date.now();
+        const error: UploadError = await withBuffer(broke, data(), () => {}).then(() => null as never, (e) => e);
+        expect(error.reason).toBe("create");
+        expect(error.cause).toBeTruthy();
+        expect(Date.now() - started).toBeLessThan(5_000);
     });
 });
 
@@ -94,24 +173,24 @@ describe("e2e: an interrupted upload", () => {
 
         // Later, with nothing remembered: the same data finds the same buffer.
         const progress: number[] = [];
-        expect(await upload(client, data, { onProgress: (p) => progress.push(p.written) })).toBe(plan.address);
+        expect((await uploadAndKeep(client, data, { onProgress: (p) => progress.push(p.written) })).address).toBe(plan.address);
         expect(progress[0]).toBeGreaterThan(0);
         expect(progress.at(-1)).toBe(40_000);
 
         // Assign to a new key: the old one is locked out, the new one closes it.
         const next = await generateKeyPairSigner();
-        await client.sendTransaction(getAssignInstruction({ buffer: plan.address, authority: signer, newAuthority: next.address }));
+        await client.sendTransaction(getAssignInstruction({ address: plan.address, authority: signer, newAuthority: next.address }));
         expect(getAddressDecoder().decode((await accountData(plan.address))!.subarray(0, 32))).toBe(next.address);
-        await expect(client.sendTransaction(getCloseInstruction({ buffer: plan.address, authority: signer }))).rejects.toThrow();
-        await client.sendTransaction(getCloseInstruction({ buffer: plan.address, authority: next }));
+        await expect(client.sendTransaction(getCloseInstruction({ address: plan.address, authority: signer }))).rejects.toThrow();
+        await client.sendTransaction(getCloseInstruction({ address: plan.address, authority: next }));
         expect(await accountData(plan.address)).toBeNull();
     });
 
     it("refuses a buffer of another size at the same seed, naming it", async () => {
-        const first = await upload(client, new Uint8Array(randomBytes(500)), { seed: "same-seed" });
-        const error: UploadError = await upload(client, new Uint8Array(randomBytes(600)), { seed: "same-seed" }).then(() => null as never, (e) => e);
+        const first = (await uploadAndKeep(client, new Uint8Array(randomBytes(500)), { seed: "same-seed" })).address;
+        const error: UploadError = await uploadAndKeep(client, new Uint8Array(randomBytes(600)), { seed: "same-seed" }).then(() => null as never, (e) => e);
         expect([error.reason, error.address]).toEqual(["size", first]);
-        await client.sendTransaction(getCloseInstruction({ buffer: first, authority: signer }));
+        await client.sendTransaction(getCloseInstruction({ address: first, authority: signer }));
     });
 });
 
@@ -120,14 +199,14 @@ describe("e2e: wrong signer", () => {
         const attacker = await generateKeyPairSigner();
         for (const program of [undefined, SIGMA_PROGRAM]) {
             const data = new Uint8Array(64).fill(program ? 1 : 2);
-            const buffer = await upload(client, data, { program });
+            const buffer = (await uploadAndKeep(client, data, { program })).address;
             const before = (await accountData(buffer))!;
-            for (const ix of [getWriteInstruction({ buffer, authority: attacker, program, offset: 0, bytes: new Uint8Array(8).fill(9) }), getCloseInstruction({ buffer, authority: attacker, program })]) {
+            for (const ix of [getWriteInstruction({ address: buffer, authority: attacker, program, offset: 0, bytes: new Uint8Array(8).fill(9) }), getCloseInstruction({ address: buffer, authority: attacker, program })]) {
                 const err: any = await client.sendTransaction(ix).then(() => null, (e) => e);
                 expect(JSON.stringify(err?.cause ?? err, (_, v) => (typeof v === "bigint" ? Number(v) : v))).toMatch(program ? /"code":1\b/ : /"code":2\b/);
             }
             expect(Buffer.from((await accountData(buffer))!).equals(Buffer.from(before))).toBe(true);
-            await client.sendTransaction(getCloseInstruction({ buffer, authority: signer, program }));
+            await client.sendTransaction(getCloseInstruction({ address: buffer, authority: signer, program }));
         }
     });
 });
@@ -154,13 +233,13 @@ describe.each([
         await new Promise((r) => setTimeout(r, 1_000));
         const data = new Uint8Array(randomBytes(5_000));
         const program = deployment.programAddress;
-        const buffer = await upload(client, data, { program, authority: writer });
+        const buffer = (await uploadAndKeep(client, data, { program, authority: writer })).address;
         expect(Buffer.from((await accountData(buffer))!).equals(Buffer.from(data))).toBe(true);
         if (separateWriter) {
             // The deployer isn't the writer, so its writes are refused.
-            await expect(client.sendTransaction(getWriteInstruction({ buffer, authority: signer, program, offset: 0, bytes: new Uint8Array(8) }))).rejects.toThrow();
+            await expect(client.sendTransaction(getWriteInstruction({ address: buffer, authority: signer, program, offset: 0, bytes: new Uint8Array(8) }))).rejects.toThrow();
         }
-        await client.sendTransaction(getCloseInstruction({ buffer, authority: writer, program }));
+        await client.sendTransaction(getCloseInstruction({ address: buffer, authority: writer, program }));
         expect(await accountData(buffer)).toBeNull();
     });
 });
