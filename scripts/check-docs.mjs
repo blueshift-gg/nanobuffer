@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const squash = (s) => s.replace(/\s+/g, "");
-const sources = ["examples/ts", "examples/rust/nanobuffer/src", "examples/rust/sigmabuffer/src", "examples/rust/sdk-tests/src", "examples/rust/anchor/src"]
+const sources = ["examples/ts", "examples/rust/nanobuffer/src", "examples/rust/sigmabuffer/src", "examples/rust/sdk-tests/src"]
     .flatMap((dir) => readdirSync(join(root, dir)).map((file) => readFileSync(join(root, dir, file), "utf8")));
 const corpus = squash(sources.join("\n"));
 
