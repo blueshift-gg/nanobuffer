@@ -1,0 +1,15 @@
+[package]
+name = "sigmabuffer"
+version = "0.1.0"
+edition.workspace = true
+description = "Read, write and close buffers of your own sigmabuffer deployment from a pinocchio program"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/sigmabuffer"
+keywords = ["solana", "pinocchio", "buffer", "sbpf", "no-std"]
+categories = ["no-std", "cryptography::cryptocurrencies"]
+
+[dependencies]
+pinocchio = { version = "0.12", features = ["cpi"] }

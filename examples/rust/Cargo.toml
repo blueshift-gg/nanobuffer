@@ -1,0 +1,17 @@
+# Example programs that read nanobuffer and sigmabuffer buffers with the
+# `nanobuffer` and `sigmabuffer` crates (sdk/rust). The website shows each lib.rs verbatim, and
+# `cargo test examples` runs them against the real programs. sdk-tests is not
+# an example: it drives every CPI helper of the crates for the tests.
+[workspace]
+resolver = "2"
+members = ["nanobuffer", "sigmabuffer", "sdk-tests"]
+
+[workspace.dependencies]
+pinocchio = "0.12"
+solana-address = { version = "2", features = ["decode"] }
+nanobuffer = { path = "../../sdk/rust/nanobuffer" }
+sigmabuffer = { path = "../../sdk/rust/sigmabuffer" }
+
+[profile.release]
+overflow-checks = true
+lto = true

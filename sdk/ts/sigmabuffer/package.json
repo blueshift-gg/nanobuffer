@@ -1,0 +1,48 @@
+{
+    "name": "@blueshift-gg/sigmabuffer",
+    "version": "0.1.0",
+    "description": "Deploy your own sigmabuffer program and upload data to it on Solana: parallel, self-healing, exact-size transactions. Works with Kit and web3.js v3.",
+    "license": "MIT",
+    "author": "Blueshift",
+    "homepage": "https://github.com/blueshift-gg/nanobuffer#readme",
+    "bugs": {
+        "url": "https://github.com/blueshift-gg/nanobuffer/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/blueshift-gg/nanobuffer.git",
+        "directory": "sdk/ts/sigmabuffer"
+    },
+    "keywords": [
+        "solana",
+        "buffer",
+        "sigmabuffer",
+        "kit",
+        "web3.js"
+    ],
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./dist/types/sigmabuffer/index.d.ts",
+            "import": "./dist/index.js"
+        }
+    },
+    "types": "./dist/types/sigmabuffer/index.d.ts",
+    "files": [
+        "dist"
+    ],
+    "publishConfig": {
+        "access": "public",
+        "provenance": true
+    },
+    "scripts": {
+        "build": "node ../../../scripts/build-sdk.mjs sigmabuffer"
+    },
+    "dependencies": {
+        "@solana/addresses": "^8.7.0",
+        "@solana/codecs": "^8.7.0",
+        "@solana/instructions": "^8.7.0",
+        "@solana/signers": "^8.7.0"
+    }
+}

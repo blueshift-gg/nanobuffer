@@ -1,0 +1,41 @@
+{
+    "name": "nanobuffer",
+    "version": "2.0.0",
+    "type": "module",
+    "main": "sdk/ts/index.ts",
+    "author": "Dean 利迪恩 <@deanmlittle>",
+    "license": "MIT",
+    "scripts": {
+        "build": "sbpf build",
+        "build:sigma": "node scripts/sigma-build.mjs",
+        "deploy": "solana program deploy deploy/nanobuffer.so --program-id deploy/nanobuffer-keypair.json",
+        "test": "vitest run tests/sdk.test.ts",
+        "test:program": "sbpf build && cargo test --release",
+        "validator": "scripts/validator.sh",
+        "test:e2e": "vitest run tests/e2e.test.ts",
+        "typecheck": "tsc --noEmit",
+        "finalize": "solana program set-upgrade-authority deploy/nanobuffer-keypair.json --final",
+        "close": "solana program close --buffers --authority ./deploy/nanobuffer-keypair.json -u localhost",
+        "build:sigma-template": "node scripts/sigma-template.mjs",
+        "build:sdk": "node scripts/build-sdk.mjs"
+    },
+    "dependencies": {
+        "@solana/addresses": "^8.7.0",
+        "@solana/codecs": "^8.7.0",
+        "@solana/instructions": "^8.7.0",
+        "@solana/signers": "^8.7.0"
+    },
+    "devDependencies": {
+        "@solana/kit": "^8.7.0",
+        "@solana/web3.js": "^3.2.1",
+        "@types/node": "^26.6.12",
+        "typescript": "^7.1.2",
+        "vite": "^8.4.6",
+        "vitest": "^5.1.2"
+    },
+    "private": true,
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/blueshift-gg/nanobuffer.git"
+    }
+}

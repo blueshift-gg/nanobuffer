@@ -1,0 +1,16 @@
+[package]
+name = "nanobuffer"
+version = "0.1.0"
+edition.workspace = true
+description = "Read, write, assign and close nanobuffer buffers from a pinocchio program"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/nanobuffer"
+keywords = ["solana", "pinocchio", "buffer", "sbpf", "no-std"]
+categories = ["no-std", "cryptography::cryptocurrencies"]
+
+[dependencies]
+pinocchio = { version = "0.12", features = ["cpi"] }
+solana-address = { version = "2", features = ["decode"] }

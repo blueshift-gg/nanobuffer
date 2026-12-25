@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [".", "sdk/rust/nanobuffer", "sdk/rust/sigmabuffer"]
+# examples/rust is its own workspace (it builds sbpf programs).
+exclude = ["examples"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/blueshift-gg/nanobuffer"
+authors = ["Blueshift <hello@blueshift.gg>"]
+
+[package]
+name = "nanobuffer-tests"
+version = "0.2.0"
+edition = "2021"
+description = "Parallel data buffers for Solana programs: nanobuffer (shared) and sigmabuffer (your own, single authority)"
+license = "MIT"
+authors = ["Dean Little <@deanmlittle>"]
+publish = false
+
+# The program itself is src/nanobuffer/nanobuffer.s, built with `sbpf build`.
+# This crate only hosts the Mollusk test suite (src/lib.rs).
+
+[dependencies]
+
+[dev-dependencies]
+mollusk-svm = "0.18.1"
+solana-account = "5"
+solana-instruction = "4"
+solana-pubkey = "4"

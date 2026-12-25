@@ -1,0 +1,14 @@
+[package]
+name = "sdk-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+pinocchio = { workspace = true }
+solana-address = { workspace = true }
+nanobuffer = { workspace = true }
+sigmabuffer = { workspace = true }

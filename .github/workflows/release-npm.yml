@@ -1,0 +1,81 @@
+name: Release npm packages
+
+run-name: "Release npm packages ${{ github.ref_name }}"
+
+on:
+  push:
+    tags: ["v*", "npm-v*"]
+
+jobs:
+  check:
+    name: Check release
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.check.outputs.packages }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify package versions match tag
+        run: |
+          expected="${GITHUB_REF_NAME#npm-v}"
+          expected="${expected#v}"
+          for p in nanobuffer sigmabuffer; do
+            v=$(jq -r '.version' "sdk/ts/$p/package.json")
+            test "$v" = "$expected" \
+              || { echo "::error::tag ${GITHUB_REF_NAME} does not match sdk/ts/$p/package.json version $v"; exit 1; }
+          done
+
+      - name: Check npm versions not already published
+        id: check
+        run: |
+          v="${GITHUB_REF_NAME#npm-v}"
+          v="${v#v}"
+          todo=""
+          for p in nanobuffer sigmabuffer; do
+            if npm view "@blueshift-gg/$p@$v" version >/dev/null 2>&1; then
+              if [[ "${GITHUB_REF_NAME}" == npm-v* ]]; then
+                echo "::error::@blueshift-gg/$p $v is already published to npm; pick a new version"
+                exit 1
+              fi
+              echo "@blueshift-gg/$p $v already published; skipping"
+            else
+              todo="$todo $p"
+            fi
+          done
+          echo "packages=${todo# }" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish npm packages
+    needs: check
+    if: needs.check.outputs.packages != ''
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-npm
+      cancel-in-progress: false
+    environment: release
+    permissions:
+      id-token: write # npm trusted publishing (OIDC)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Build
+        run: yarn build:sdk
+
+      - name: Publish npm packages
+        env:
+          PACKAGES: ${{ needs.check.outputs.packages }}
+        run: |
+          for p in $PACKAGES; do
+            (cd "sdk/ts/$p" && npm publish --access public)
+          done
