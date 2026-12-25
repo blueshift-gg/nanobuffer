@@ -20,7 +20,6 @@ import {
     setTransactionMessageLoadedAccountsDataSizeLimit,
     AccountRole,
     type AccountMeta,
-    type AccountSignerMeta,
     type Address,
     type Base58EncodedBytes,
     type GetAccountInfoApi,
@@ -38,7 +37,7 @@ import {
     type TransactionMessageWithFeePayer,
     type TransactionSigner,
 } from "@solana/kit";
-import { createBufferAccount, getAssignInstruction, getCloseInstruction, getWriteInstruction, headerSize, meta, NANOBUFFER_PROGRAM_ADDRESS, rentExemption, toAddress } from "./program";
+import { createBufferAccount, getAssignInstruction, getCloseInstruction, getWriteInstruction, headerSize, NANOBUFFER_PROGRAM_ADDRESS, rentExemption, toAddress } from "./program";
 
 /** One transaction of a write: a Kit transaction message with its fee payer and limits set. */
 export type BufferTransaction = TransactionMessage & TransactionMessageWithFeePayer;

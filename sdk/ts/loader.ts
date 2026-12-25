@@ -10,8 +10,8 @@ type BufferInstruction = Instruction;
 const instruction = (programAddress: Address, accounts: AccountMeta[], data: ArrayLike<number>): Instruction => ({ programAddress, accounts, data: Uint8Array.from(data) });
 
 export const LOADER_V3_PROGRAM_ADDRESS = address("BPFLoaderUpgradeab1e11111111111111111111111");
-export const SYSVAR_RENT_ADDRESS = address("SysvarRent111111111111111111111111111111111");
-export const SYSVAR_CLOCK_ADDRESS = address("SysvarC1ock11111111111111111111111111111111");
+const SYSVAR_RENT_ADDRESS = address("SysvarRent111111111111111111111111111111111");
+const SYSVAR_CLOCK_ADDRESS = address("SysvarC1ock11111111111111111111111111111111");
 
 /** UpgradeableLoaderState::Buffer header: tag + Option<authority>. */
 export const LOADER_BUFFER_HEADER = 37;

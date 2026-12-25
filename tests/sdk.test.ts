@@ -17,7 +17,7 @@ import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } fr
 import { BufferError, NANOBUFFER_PROGRAM_ADDRESS, type BufferTransaction, type Transport, type WriteOptions } from "../sdk/ts/index";
 import { SIGMABUFFER_DEPOSIT, SigmaBuffer } from "../sdk/ts/sigma";
 // Below the public surface: the plan the client loops over, and the raw instructions.
-import { BufferClient, planWrite, type BufferPlan } from "../sdk/ts/client";
+import { BufferClient, planWrite } from "../sdk/ts/client";
 import { getProgramDataAddress } from "../sdk/ts/loader";
 import { getAssignInstruction, getCloseInstruction, getWriteInstruction } from "../sdk/ts/program";
 
@@ -153,7 +153,7 @@ describe("nanobuffer SDK", () => {
     });
 
     /** A fake chain that applies what it is sent, unless `drop` says the transaction was lost. */
-    function chain(plan: BufferPlan, program: Address, drop: (m: BufferTransaction) => boolean) {
+    function chain(program: Address, drop: (m: BufferTransaction) => boolean) {
         let account: Uint8Array | null = null;
         const sent: BufferTransaction[] = [];
         const isCreate = (m: BufferTransaction) => m.instructions.some((ix) => ix.programAddress === SYSTEM);
@@ -183,7 +183,7 @@ describe("nanobuffer SDK", () => {
             let dropping = 0.2;
             // Every write is dropped the first time it is sent.
             const seen = new Set<BufferTransaction>();
-            const net = chain(plan, owner, (m) => !net.isCreate(m) && dropping > 0 && !seen.has(m) && !!seen.add(m));
+            const net = chain(owner, (m) => !net.isCreate(m) && dropping > 0 && !seen.has(m) && !!seen.add(m));
             const progress: number[] = [];
             const address = (await writeOver(net, "t", data, { authority, program, onProgress: (p) => progress.push(p.written / p.total) })).address;
             expect(address).to.equal(plan.address);
@@ -204,7 +204,7 @@ describe("nanobuffer SDK", () => {
         const data = new Uint8Array(randomBytes(20_000));
         for (const [owner, program] of variants) {
             const plan = await planWrite(data, { seed: "t", authority, program });
-            const net = chain(plan, owner, () => false);
+            const net = chain(owner, () => false);
             await net.send(plan.create);
             await net.send(plan.writes[2]!);
             net.sent.length = 0;
@@ -220,15 +220,15 @@ describe("nanobuffer SDK", () => {
         const plan = await planWrite(data, { seed: "t", authority });
         const failure = (p: Promise<unknown>) => p.then(() => null, (e) => e as BufferError);
 
-        const noCreate = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, (m) => noCreate.isCreate(m));
+        const noCreate = chain(NANOBUFFER_PROGRAM_ADDRESS, (m) => noCreate.isCreate(m));
         const create = await failure(writeOver(noCreate, "t", data, { authority }));
         expect([create?.reason, create?.address, (create?.cause as Error).message]).to.deep.equal(["create", plan.address, "dropped"]);
 
-        const wrongSize = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, () => false);
+        const wrongSize = chain(NANOBUFFER_PROGRAM_ADDRESS, () => false);
         wrongSize.set(new Uint8Array(9_000 + 33));
         expect((await failure(writeOver(wrongSize, "t", data, { authority })))?.reason).to.equal("size");
 
-        const noWrites = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, (m) => !noWrites.isCreate(m));
+        const noWrites = chain(NANOBUFFER_PROGRAM_ADDRESS, (m) => !noWrites.isCreate(m));
         const incomplete = await failure(writeOver(noWrites, "t", data, { authority }));
         expect(incomplete).to.be.instanceOf(BufferError);
         expect([incomplete?.reason, incomplete?.address, (incomplete?.cause as Error).message]).to.deep.equal(["incomplete", plan.address, "dropped"]);
@@ -238,8 +238,7 @@ describe("nanobuffer SDK", () => {
 
     it("limits the transactions in flight", async () => {
         const data = new Uint8Array(randomBytes(40_000));
-        const plan = await planWrite(data, { seed: "t", authority });
-        const net = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, () => false);
+        const net = chain(NANOBUFFER_PROGRAM_ADDRESS, () => false);
         let inFlight = 0;
         let peak = 0;
         const send = async (m: BufferTransaction) => {
