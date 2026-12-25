@@ -1,18 +1,21 @@
 //! Read, write and close nanobuffer buffers from an on-chain program,
-//! zero-copy and without allocating.
+//! without allocating.
 //!
-//! A buffer is `[authority: 32][data]`. Anyone can create one, so a buffer is
-//! only as trustworthy as its authority: [`read`] checks it against the key
-//! you expect, such as a known signer or your own PDA.
+//! A buffer is `[authority: 32][data]`. Anyone can create one, fill it, and
+//! assign it to any key without that key's signature. So the authority in a
+//! buffer says who controls it now, not who wrote it. [`read`] therefore also
+//! requires the authority to have signed the transaction: the signer chose
+//! this buffer.
 //!
 //! ```ignore
-//! let data = nanobuffer::read(buffer, &MY_AUTHORITY)?; // pinocchio
-//! let data = nanobuffer::read_bytes(buffer.owner, &buffer.try_borrow_data()?, &MY_AUTHORITY)?; // Anchor, or anything else
+//! let data = nanobuffer::read(buffer, authority)?;
 //! ```
 //!
+//! For data from a key that doesn't sign, use your own deployment
+//! ([`sigma`]), which only one key can ever write to.
+//!
 //! [`Write`], [`Close`] and [`Assign`] call nanobuffer by CPI, so the
-//! transaction must include the nanobuffer program. For your own sigmabuffer
-//! deployment, see [`sigma`].
+//! transaction must include the nanobuffer program.
 #![no_std]
 use pinocchio::{
     account::Ref,
@@ -29,7 +32,14 @@ pub const ID: Address = address!("Buffer3k6hFxooeC7KURTBGgbqxdMaFZfDtuiSpfmk1f")
 /// Bytes in front of the data in a buffer: its authority's key.
 const HEADER: usize = 32;
 
-/// The data of a buffer account, given its owner and its bytes.
+/// The data of a buffer account, given its owner and its bytes, for programs
+/// that don't use pinocchio's `AccountView` (Anchor: `buffer.owner`,
+/// `&buffer.try_borrow_data()?`, `authority.key`).
+///
+/// This proves only that `authority` controls the buffer now. Anyone can
+/// fill a buffer and assign it to `authority`, so trust the data only if
+/// `authority` signed this transaction (an Anchor `Signer`), or if your
+/// program created the buffer and recorded its address.
 ///
 /// Errors: [`IllegalOwner`](ProgramError::IllegalOwner) if nanobuffer doesn't
 /// own the account, [`InvalidAccountData`](ProgramError::InvalidAccountData)
@@ -48,38 +58,41 @@ pub fn read_bytes<'a>(
     }
 }
 
-/// Borrows the data of a buffer account. Same checks and errors as
-/// [`read_bytes`], plus a borrow error if the account is mutably borrowed.
+/// Borrows the data of a buffer that `authority` controls and, by signing
+/// this transaction, vouches for.
+///
+/// Errors: those of [`read_bytes`];
+/// [`MissingRequiredSignature`](ProgramError::MissingRequiredSignature) if
+/// `authority` didn't sign; a borrow error if the buffer is mutably borrowed.
 /// Drop the result before a [`Write`] or [`Close`] of the same buffer.
 pub fn read<'a>(
-    account: &'a AccountView,
-    authority: &Address,
+    buffer: &'a AccountView,
+    authority: &AccountView,
 ) -> Result<Ref<'a, [u8]>, ProgramError> {
-    if !account.owned_by(&ID) {
+    if !buffer.owned_by(&ID) {
         return Err(ProgramError::IllegalOwner);
     }
-    let bytes = account.try_borrow()?;
-    read_bytes(&ID, &bytes, authority)?;
+    if !authority.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let bytes = buffer.try_borrow()?;
+    read_bytes(&ID, &bytes, authority.address())?;
     Ok(Ref::map(bytes, |bytes| &bytes[HEADER..]))
 }
 
-/// The four bytes that end a [`Write`]'s data: where in the buffer's data
-/// the bytes before them go.
-pub const fn tag(offset: u32) -> [u8; 4] {
-    // Past the u32 range no buffer is that large: saturate, and nanobuffer
-    // refuses the write as out of bounds.
-    offset.saturating_add(HEADER as u32).to_le_bytes()
-}
-
-/// Writes into a buffer. On a fresh buffer, created in this same
-/// transaction, the write claims it: `authority` becomes its authority.
+/// Writes `bytes` at `offset` of a buffer's data. On a fresh buffer, created
+/// in this same transaction, the write claims it: `authority` becomes its
+/// authority.
+///
+/// The bytes are copied next to their offset on the stack, 1,024 at a time,
+/// with one CPI per chunk (about 80 CU for the copy, on a CPI of about
+/// 1,200). Nothing is sent for empty `bytes`.
 pub struct Write<'a> {
     pub buffer: &'a AccountView,
     /// The buffer's authority. Signs.
     pub authority: &'a AccountView,
-    /// The bytes to write, followed by [`tag(offset)`](tag). A CPI needs one
-    /// contiguous slice, so the tag lives in your buffer: nothing is copied.
-    pub data: &'a [u8],
+    pub offset: u32,
+    pub bytes: &'a [u8],
 }
 
 impl Write<'_> {
@@ -87,11 +100,9 @@ impl Write<'_> {
         self.invoke_signed(&[])
     }
 
-    /// Errors with [`InvalidArgument`](ProgramError::InvalidArgument) if
-    /// `data` is shorter than a tag, which nanobuffer would read as a Close
-    /// or an Assign.
     pub fn invoke_signed(&self, signers: &[Signer]) -> ProgramResult {
-        write(&ID, self.buffer, self.authority, self.data, signers)
+        let at = self.offset.checked_add(HEADER as u32);
+        write(&ID, self.buffer, self.authority, at, self.bytes, signers)
     }
 }
 
@@ -160,15 +171,15 @@ pub mod sigma {
         account.try_borrow()
     }
 
-    /// Writes into a buffer of your sigmabuffer.
+    /// Writes `bytes` at `offset` of a buffer of your sigmabuffer, as
+    /// [`Write`](super::Write) does.
     pub struct Write<'a> {
         pub program: &'a Address,
         pub buffer: &'a AccountView,
         /// The key compiled into the program. Signs.
         pub authority: &'a AccountView,
-        /// The bytes to write, followed by their offset as a `u32` in
-        /// little-endian (`offset.to_le_bytes()`).
-        pub data: &'a [u8],
+        pub offset: u32,
+        pub bytes: &'a [u8],
     }
 
     impl Write<'_> {
@@ -176,15 +187,14 @@ pub mod sigma {
             self.invoke_signed(&[])
         }
 
-        /// Errors with [`InvalidArgument`](ProgramError::InvalidArgument) if
-        /// `data` is shorter than the offset, which sigmabuffer would read
-        /// as a Close.
         pub fn invoke_signed(&self, signers: &[Signer]) -> ProgramResult {
+            let at = Some(self.offset);
             write(
                 self.program,
                 self.buffer,
                 self.authority,
-                self.data,
+                at,
+                self.bytes,
                 signers,
             )
         }
@@ -209,17 +219,30 @@ pub mod sigma {
     }
 }
 
+/// Bytes one write CPI carries. Larger writes take one CPI per chunk.
+const CHUNK: usize = 1024;
+
+/// Sends `bytes` to `program` as `[chunk][at: u32]` instructions, `at`
+/// advancing by each chunk. `None` is an offset past the `u32` range.
 fn write(
     program: &Address,
     buffer: &AccountView,
     authority: &AccountView,
-    data: &[u8],
+    at: Option<u32>,
+    bytes: &[u8],
     signers: &[Signer],
 ) -> ProgramResult {
-    if data.len() < 4 {
-        return Err(ProgramError::InvalidArgument);
+    let mut at = at.ok_or(ProgramError::InvalidArgument)?;
+    let mut data = [0u8; CHUNK + 4];
+    for chunk in bytes.chunks(CHUNK) {
+        let n = chunk.len();
+        data[..n].copy_from_slice(chunk);
+        data[n..n + 4].copy_from_slice(&at.to_le_bytes());
+        invoke(program, buffer, authority, &data[..n + 4], signers)?;
+        // A chunk that ends past the u32 range was refused above as out of bounds.
+        at = at.wrapping_add(n as u32);
     }
-    invoke(program, buffer, authority, data, signers)
+    Ok(())
 }
 
 /// Invokes `program` with `[buffer (writable), authority (writable, signer)]`.
