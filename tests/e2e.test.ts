@@ -10,7 +10,7 @@
 import { readFileSync } from "fs";
 import { randomBytes } from "crypto";
 import { describe, expect, it } from "vitest";
-import { address, createClient, createKeyPairSignerFromBytes, generateKeyPairSigner, getAddressDecoder, getTransactionMessageComputeUnitLimit, type Address, type KeyPairSigner } from "@solana/kit";
+import { AccountRole, address, createClient, createKeyPairSignerFromBytes, generateKeyPairSigner, getAddressDecoder, getTransactionMessageComputeUnitLimit, type Address, type KeyPairSigner } from "@solana/kit";
 import { solanaRpc } from "@solana/kit-plugin-rpc";
 import { payer } from "@solana/kit-plugin-signer";
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
@@ -157,6 +157,63 @@ describe("e2e: a lent buffer", () => {
         expect(error.reason).toBe("create");
         expect(error.cause).toBeTruthy();
         expect(Date.now() - started).toBeLessThan(5_000);
+    });
+});
+
+describe("e2e: the example verifier", () => {
+    /** Where scripts/validator.sh loads examples/rust/nanobuffer. */
+    const VERIFIER = address("Examp1e111111111111111111111111111111111111");
+    const verify = (buffer: BufferAccounts, hash: Uint8Array) =>
+        client.sendTransaction([{ programAddress: VERIFIER, accounts: [{ address: buffer.address, role: AccountRole.READONLY }], data: hash }, getCloseInstruction(buffer)]);
+
+    it("checks 30,000 bytes against their sha256 and returns the deposit in the same transaction", async () => {
+        const proof = new Uint8Array(randomBytes(30_000));
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", proof));
+        const before = (await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value;
+        const address = await withBuffer(client, proof, async (buffer) => (await verify(buffer, hash), buffer.address));
+        expect(await accountData(address)).toBeNull();
+        // Only fees were spent: 5,000 lamports for each of the 8 upload transactions and the verify.
+        expect(before - (await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value).toBeLessThan(100_000n);
+
+        // A wrong hash is refused, and the lender still closes the buffer.
+        await expect(withBuffer(client, proof, (buffer) => verify(buffer, hash.map((b) => b ^ 1)))).rejects.toThrow();
+        expect(await accountData(address)).toBeNull();
+    });
+});
+
+describe("e2e: a published account, updated in place", () => {
+    it("resends only what changed; one transaction is atomic, several are not, and nothing orders them", async () => {
+        const sent: UploadTransaction[] = [];
+        const counting = { read: accountData, send: (m: UploadTransaction) => (sent.push(m), web3Send(m)) };
+        const options = { authority: signer.address, program: SIGMA_PROGRAM, seed: "table" };
+        const table = new Uint8Array(randomBytes(20_000));
+        const buffer = await uploadAndKeep(counting, table, options);
+        const read = async () => Buffer.from((await accountData(buffer.address))!);
+
+        // The same call with new data patches the same account: one chunk changed, one transaction.
+        const next = table.slice();
+        next[10_000]! ^= 1;
+        sent.length = 0;
+        expect((await uploadAndKeep(counting, next, options)).address).toBe(buffer.address);
+        expect(sent.length).toBe(1);
+        expect((await read()).equals(Buffer.from(next))).toBe(true);
+
+        // Several writes in one transaction land together.
+        await client.sendTransaction([getWriteInstruction({ ...buffer, authority: signer, offset: 0, bytes: new Uint8Array([1, 2]) }), getWriteInstruction({ ...buffer, authority: signer, offset: 19_998, bytes: new Uint8Array([3, 4]) })]);
+        expect([...(await read()).subarray(0, 2), ...(await read()).subarray(19_998)]).toEqual([1, 2, 3, 4]);
+
+        // An update spread over several transactions can be read half done...
+        const [older, newer] = [new Uint8Array(20_000).fill(5), new Uint8Array(20_000).fill(6)];
+        const [olderPlan, newerPlan] = await Promise.all([planUpload(older, options), planUpload(newer, options)]);
+        await uploadAndKeep(counting, older, options);
+        await web3Send(newerPlan.writes[0]!);
+        const half = await read();
+        expect([half[0], half.at(-1)]).toEqual([6, 5]);
+        // ...and an older write that lands late overwrites a newer one.
+        await web3Send(olderPlan.writes[0]!);
+        expect((await read())[0]).toBe(5);
+
+        await client.sendTransaction(getCloseInstruction({ ...buffer, authority: signer }));
     });
 });
 
