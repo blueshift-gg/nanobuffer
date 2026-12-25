@@ -19,7 +19,7 @@ jobs:
       - name: Verify tag matches every crate version
         run: |
           tag="v${GITHUB_REF_NAME#v}"
-          for c in nanobuffer; do
+          for c in nanobuffer sigmabuffer; do
             v=$(yq -e '.package.version' "sdk/rust/$c/Cargo.toml")
             test "$tag" = "v$v" \
               || { echo "::error::tag ${tag} does not match sdk/rust/$c/Cargo.toml version v$v"; exit 1; }
@@ -30,7 +30,7 @@ jobs:
         run: |
           v="${GITHUB_REF_NAME#v}"
           skip=true
-          for c in nanobuffer; do
+          for c in nanobuffer sigmabuffer; do
             if curl -fsS -H 'User-Agent: blueshift-gg-release (github-actions)' \
                 "https://crates.io/api/v1/crates/$c/$v" >/dev/null 2>&1; then
               echo "$c $v is already published to crates.io"

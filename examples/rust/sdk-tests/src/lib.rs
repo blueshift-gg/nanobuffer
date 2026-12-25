@@ -12,13 +12,14 @@
 //!   14 Data from [buffer]          : data == [expected]
 //!   13 [bump]: assign the buffer from the PDA (account 1) to account 3
 #![no_std]
-use nanobuffer::{Data, NanoBuffer, SigmaBuffer};
+use nanobuffer::{Data, NanoBuffer};
 use pinocchio::{
     cpi::{Seed, Signer},
     entrypoint,
     error::ProgramError,
     nostd_panic_handler, AccountView, Address, ProgramResult,
 };
+use sigmabuffer::SigmaBuffer;
 use solana_address::address;
 
 entrypoint!(process);

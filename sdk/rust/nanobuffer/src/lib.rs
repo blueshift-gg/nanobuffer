@@ -9,8 +9,6 @@
 //! let proof = Data::from_instruction(inline, accounts)?;
 //! // A buffer alone.
 //! let buffer = NanoBuffer::from_account_view(account)?;
-//! // Data published by the one key that can write to your own deployment.
-//! let table = SigmaBuffer::from_account_view(account, &MY_SIGMABUFFER)?;
 //! ```
 //!
 //! A nanobuffer is `[authority: 32][data]`. The authority is who can change
@@ -21,7 +19,7 @@
 //! |---|---|
 //! | it verifies them itself, in this instruction (a proof, a hash it knows) | [`Data::from_instruction`], or [`NanoBuffer::from_account_view`] |
 //! | it verifies them over several transactions, and they must not change in between | [`NanoBuffer::frozen`], after the writer assigned the buffer to your program's PDA |
-//! | of who published them (a keeper, a backend) | [`SigmaBuffer::from_account_view`], on your own deployment |
+//! | of who published them (a keeper, a backend) | `SigmaBuffer::from_account_view` from the [`sigmabuffer`](https://docs.rs/sigmabuffer) crate, on your own deployment |
 //!
 //! The `write`, `close` and `assign` functions call the buffer program by
 //! CPI, so the transaction must include it.
@@ -131,7 +129,7 @@ impl<'a> NanoBuffer<'a> {
         signers: &[Signer],
     ) -> ProgramResult {
         let at = offset.checked_add(HEADER as u32);
-        write(&ID, buffer, authority, at, bytes, signers)
+        write(buffer, authority, at, bytes, signers)
     }
 
     /// Closes a buffer by CPI, sending its deposit to `authority`, who signs.
@@ -145,7 +143,7 @@ impl<'a> NanoBuffer<'a> {
         authority: &AccountView,
         signers: &[Signer],
     ) -> ProgramResult {
-        invoke(&ID, buffer, authority, &[], signers)
+        invoke(buffer, authority, &[], signers)
     }
 
     /// Hands a buffer to `new_authority` by CPI. `authority` signs.
@@ -225,81 +223,12 @@ impl core::ops::Deref for Data<'_> {
     }
 }
 
-/// A borrowed buffer of your own sigmabuffer deployment: one authority
-/// compiled in, and accounts that hold nothing but your data. `program` is
-/// your deployment's address.
-pub struct SigmaBuffer<'a>(Ref<'a, [u8]>);
-
-impl<'a> SigmaBuffer<'a> {
-    /// Borrows a buffer of your sigmabuffer `program`. Only the key compiled
-    /// into that program can write, so the owner is the whole check:
-    /// [`IllegalOwner`](ProgramError::IllegalOwner) if it differs.
-    pub fn from_account_view(
-        account: &'a AccountView,
-        program: &Address,
-    ) -> Result<Self, ProgramError> {
-        if !account.owned_by(program) {
-            return Err(ProgramError::IllegalOwner);
-        }
-        account.try_borrow().map(Self)
-    }
-
-    /// The data: the whole account.
-    pub fn data(&self) -> &[u8] {
-        &self.0
-    }
-
-    /// Writes `bytes` at `offset` of a buffer of `program`, by CPI, as
-    /// [`NanoBuffer::write`] does. `authority` is the key compiled in.
-    pub fn write(
-        program: &Address,
-        buffer: &AccountView,
-        authority: &AccountView,
-        offset: u32,
-        bytes: &[u8],
-    ) -> ProgramResult {
-        Self::write_signed(program, buffer, authority, offset, bytes, &[])
-    }
-
-    /// [`write`](Self::write), with `authority` a PDA of your program.
-    pub fn write_signed(
-        program: &Address,
-        buffer: &AccountView,
-        authority: &AccountView,
-        offset: u32,
-        bytes: &[u8],
-        signers: &[Signer],
-    ) -> ProgramResult {
-        write(program, buffer, authority, Some(offset), bytes, signers)
-    }
-
-    /// Closes a buffer of `program` by CPI, sending its deposit to `authority`.
-    pub fn close(
-        program: &Address,
-        buffer: &AccountView,
-        authority: &AccountView,
-    ) -> ProgramResult {
-        Self::close_signed(program, buffer, authority, &[])
-    }
-
-    /// [`close`](Self::close), with `authority` a PDA of your program.
-    pub fn close_signed(
-        program: &Address,
-        buffer: &AccountView,
-        authority: &AccountView,
-        signers: &[Signer],
-    ) -> ProgramResult {
-        invoke(program, buffer, authority, &[], signers)
-    }
-}
-
 /// Bytes one write CPI carries. Larger writes take one CPI per chunk.
 const CHUNK: usize = 1024;
 
-/// Sends `bytes` to `program` as `[chunk][at: u32]` instructions, `at`
-/// advancing by each chunk. `None` is an offset past the `u32` range.
+/// Sends `bytes` as `[chunk][at: u32]` instructions, `at` advancing by each
+/// chunk. `None` is an offset past the `u32` range.
 fn write(
-    program: &Address,
     buffer: &AccountView,
     authority: &AccountView,
     at: Option<u32>,
@@ -312,16 +241,15 @@ fn write(
         let n = chunk.len();
         data[..n].copy_from_slice(chunk);
         data[n..n + 4].copy_from_slice(&at.to_le_bytes());
-        invoke(program, buffer, authority, &data[..n + 4], signers)?;
+        invoke(buffer, authority, &data[..n + 4], signers)?;
         // A chunk that ends past the u32 range was refused above as out of bounds.
         at = at.wrapping_add(n as u32);
     }
     Ok(())
 }
 
-/// Invokes `program` with `[buffer (writable), authority (writable, signer)]`.
+/// Invokes nanobuffer with `[buffer (writable), authority (writable, signer)]`.
 fn invoke(
-    program: &Address,
     buffer: &AccountView,
     authority: &AccountView,
     data: &[u8],
@@ -329,7 +257,7 @@ fn invoke(
 ) -> ProgramResult {
     invoke_signed(
         &InstructionView {
-            program_id: program,
+            program_id: &ID,
             data,
             accounts: &[
                 InstructionAccount::writable(buffer.address()),

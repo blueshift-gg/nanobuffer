@@ -10,7 +10,7 @@ const sources = ["examples/ts", "examples/rust/nanobuffer/src", "examples/rust/s
     .flatMap((dir) => readdirSync(join(root, dir)).map((file) => readFileSync(join(root, dir, file), "utf8")));
 const corpus = squash(sources.join("\n"));
 
-const files = process.argv.length > 2 ? process.argv.slice(2) : ["Readme.md", "sdk/ts/README.md", "sdk/rust/nanobuffer/README.md"].map((f) => join(root, f));
+const files = process.argv.length > 2 ? process.argv.slice(2) : ["Readme.md", "sdk/ts/README.md", "sdk/rust/nanobuffer/README.md", "sdk/rust/sigmabuffer/README.md"].map((f) => join(root, f));
 let bad = 0;
 for (const file of files) {
     const text = readFileSync(file, "utf8");

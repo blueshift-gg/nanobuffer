@@ -65,10 +65,10 @@ await nano.close(...open.map((b) => b.address)).send([signer]);
 let proof = Data::from_instruction(inline, accounts)?;      // inline, or `[buffer]` after your own accounts
 let buffer = NanoBuffer::from_account_view(buffer)?;        // owner check; data(), authority()
 let proof = buffer.frozen(holder.address())?;               // the authority is your PDA: nobody else can change it
-let table = SigmaBuffer::from_account_view(buffer, &MY_SIGMABUFFER)?;
+let table = SigmaBuffer::from_account_view(buffer, &MY_SIGMABUFFER)?;   // sigmabuffer crate
 ```
 
-CPI: `NanoBuffer::write`, `close`, `assign` and `SigmaBuffer::write`, `close`, each with a `_signed` twin. Without pinocchio: `nanobuffer::parse(owner, &bytes)?`.
+CPI: `NanoBuffer::write`, `close`, `assign` and `SigmaBuffer::write`, `close`, each with a `_signed` twin. Without pinocchio: `nanobuffer::parse(owner, &bytes)?`. `SigmaBuffer` is in its own crate, `cargo add sigmabuffer`.
 
 ## Your own sigmabuffer
 

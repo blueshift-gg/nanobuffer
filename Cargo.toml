@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "sdk/rust/nanobuffer"]
+members = [".", "sdk/rust/nanobuffer", "sdk/rust/sigmabuffer"]
 # examples/rust is its own workspace (it builds sbpf programs).
 exclude = ["examples"]
 

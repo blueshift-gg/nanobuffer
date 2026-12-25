@@ -1,6 +1,6 @@
 {
     "name": "@blueshift-gg/nanobuffer",
-    "version": "0.1.0",
+    "version": "0.0.1",
     "description": "Put data too big for one Solana transaction in an account your program can read, then close it and get the deposit back.",
     "license": "MIT",
     "author": "Blueshift",

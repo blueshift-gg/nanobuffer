@@ -1,9 +1,9 @@
 //! Accepts a buffer of the sigmabuffer deployed at `MY_SIGMABUFFER` that holds "gm".
 #![no_std]
-use nanobuffer::SigmaBuffer;
 use pinocchio::{
     entrypoint, error::ProgramError, nostd_panic_handler, AccountView, Address, ProgramResult,
 };
+use sigmabuffer::SigmaBuffer;
 use solana_address::address;
 
 entrypoint!(process);
