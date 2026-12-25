@@ -86,6 +86,8 @@ const again = new SigmaBuffer(sigma.program, { rpc });
 
 `authority` is the only key that can ever write or close its buffers. The deployer pays `SIGMABUFFER_DEPOSIT` and keeps the upgrade authority unless you pass `upgradeAuthority` or `immutable: true`.
 
+A `SigmaBuffer` client has the same calls as `NanoBuffer` (`write`, `close`, `read`, `list`) but no `assign`, since only the compiled-in key can ever write.
+
 ## The programs
 
 Hand-written sBPF assembly. They need [SIMD-0321](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0321-vm-r2-instruction-data-pointer.md) and [SIMD-0449](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0449-direct-account-pointers-in-program-input.md). Design and security review: [AUDIT.md](AUDIT.md).
@@ -116,8 +118,9 @@ Needs Node, Yarn, Rust 1.98.1, the Solana CLI and [sbpf](https://github.com/blue
 
 ```bash
 yarn install
-sbpf build && cargo test --release     # both programs on Mollusk, the fuzzer, the crate and examples
+sbpf build && cargo test --release     # both programs on Mollusk, the fuzzer, the crates and examples
 yarn test                              # the SDK
+yarn build:sdk                         # both npm packages, in sdk/ts/*/dist
 SIGNER=key.json yarn validator         # local validator with both programs; funds SIGNER
 SIGNER=key.json yarn test:e2e          # in another terminal
 ```
