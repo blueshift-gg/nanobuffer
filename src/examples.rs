@@ -82,7 +82,7 @@ fn err(r: &InstructionResult) -> String {
 }
 
 #[test]
-fn example_accepts_an_argument_inline_or_in_a_buffer() {
+fn example_accepts_data_inline_or_in_a_buffer() {
     let m = mollusk("nanobuffer_example");
     let proof: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
     let hash = solana_sha256_hasher::hash(&proof).to_bytes();
@@ -97,7 +97,7 @@ fn example_accepts_an_argument_inline_or_in_a_buffer() {
         "CU for 5000 bytes: inline {}, buffer {}",
         inline.compute_units_consumed, buffered.compute_units_consumed
     );
-    // An empty argument is an argument.
+    // Empty data is data.
     let empty = solana_sha256_hasher::hash(&[]).to_bytes();
     assert!(call_with(&m, None, &empty).program_result.is_ok());
 
@@ -411,7 +411,7 @@ fn bytes_can_change_between_steps_until_the_buffer_is_frozen() {
         "not held by that key"
     );
 
-    // Done: the program signs for its PDA and hands the buffer back, and the uploader closes it.
+    // Done: the program signs for its PDA and hands the buffer back, and the writer closes it.
     cpi.extra = Some(ME);
     let r = cpi.run_as(pda, false, &[13, bump]);
     assert!(r.program_result.is_ok(), "{:?}", r.raw_result);

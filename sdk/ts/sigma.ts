@@ -1,10 +1,11 @@
 /**
  * sigmabuffer: your own buffer program, with one authority compiled in. Its
  * accounts hold nothing but your data. This module builds the program for
- * any authority without a toolchain and plans its deployment, so it works
- * from a browser. To upload to it, pass its address as `program` to `upload`.
+ * any authority without a toolchain and deploys it, so it works from a
+ * browser. `new SigmaBuffer(program, options)` then writes to it.
  */
 import { createAddressWithSeed, getAddressDecoder, getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
+import { BufferClient, type BufferOptions, type Signers } from "./client";
 import { createAccountWithSeed, rentExemption, toAddress } from "./program";
 import {
     getDeployWithMaxDataLenInstruction,
@@ -36,7 +37,7 @@ function decodeBase64(b64: string): Uint8Array {
  * immediates of the placeholder key are replaced by the key's little-endian
  * u64 words. Byte-identical to `sbpf build` with that key (tested).
  */
-export function getSigmaBufferProgram(authority: Address): Uint8Array {
+function getSigmaBufferProgram(authority: Address): Uint8Array {
     const key = getAddressEncoder().encode(authority);
     if (key.every((b) => b === 0)) throw new Error("the zero key can't sign: nobody could ever use this program");
     const elf = decodeBase64(SIGMABUFFER_TEMPLATE_BASE64);
@@ -79,7 +80,7 @@ function placeholderSlots(): { word: number; lo: number; hi: number }[] {
  * ProgramData account's data; `null` if the program isn't sigmabuffer
  * (anything but the four key words differs from the template).
  */
-export function getSigmaBufferAuthority(programData: Uint8Array): Address | null {
+function getSigmaBufferAuthority(programData: Uint8Array): Address | null {
     const program = programData.subarray(LOADER_PROGRAMDATA_HEADER);
     const template = decodeBase64(SIGMABUFFER_TEMPLATE_BASE64);
     if (program.length < template.length || program.subarray(template.length).some((b) => b !== 0)) return null;
@@ -109,34 +110,73 @@ const randomSeed = () => Array.from(globalThis.crypto.getRandomValues(new Uint8A
 /** Lamports a deployed sigmabuffer holds: its program and ProgramData accounts. Closing the program returns the ProgramData's share. */
 export const SIGMABUFFER_DEPOSIT = rentExemption(LOADER_PROGRAM_SIZE) + rentExemption(LOADER_PROGRAMDATA_HEADER + decodeBase64(SIGMABUFFER_TEMPLATE_BASE64).length);
 
-export interface SigmaBufferDeployment {
-    /** Your sigmabuffer. Pass it as `program` to `upload`. */
-    programAddress: Address;
-    programDataAddress: Address;
-    /** One transaction: it fits 1232 bytes, and `deployer` is its only signer. */
-    instructions: Instruction[];
-}
-
-/**
- * Plans deploying your own sigmabuffer with the upgradeable loader, in one
- * transaction: create the loader's buffer, write the bytecode, create the
- * program account and deploy. The program lives at an address derived from
- * `deployer`, so `deployer` is the only signer.
- *
- * `authority` is the only key that can ever write to or close the program's
- * buffers. It is compiled in and never signs the deploy, so it can be a key
- * kept elsewhere. `deployer` pays and keeps the upgrade authority, which can
- * close the program later to recover most of the deposit, unless
- * `upgradeAuthority` or `immutable` says otherwise.
- */
-export async function getSigmaBufferDeployment(input: {
+export interface DeployInput {
+    /**
+     * The only key that can ever write to or close the program's buffers. It
+     * is compiled in and never signs the deploy, so it can be a key kept
+     * elsewhere.
+     */
     authority: Address;
-    deployer: Address | TransactionSigner;
-    /** Hand the upgrade authority to this address in the same transaction. */
+    /** Hand the upgrade authority to this address in the same transaction. Default: the deployer keeps it, and can close the program later to recover most of the deposit. */
     upgradeAuthority?: Address;
     /** Drop the upgrade authority, so the program can never change or be closed. */
     immutable?: boolean;
-}): Promise<SigmaBufferDeployment> {
+}
+
+/** Your own sigmabuffer: `program` is your deployment. */
+export class SigmaBuffer extends BufferClient {
+    constructor(program: Address, options: BufferOptions) {
+        super(program, options);
+    }
+
+    /** Deploys a sigmabuffer with `authority` compiled in, in one transaction that only the deployer signs. */
+    static deploy(input: DeployInput, options: BufferOptions): Deploy {
+        return new Deploy(input, options);
+    }
+
+    /** The bytecode of a sigmabuffer whose authority is `authority`. */
+    static bytecode(authority: Address): Uint8Array {
+        return getSigmaBufferProgram(authority);
+    }
+
+    /** The authority compiled into a deployed program's bytes, or `null` if they aren't a sigmabuffer. */
+    static authority(programData: Uint8Array): Address | null {
+        return getSigmaBufferAuthority(programData);
+    }
+}
+
+export class Deploy {
+    private planned?: Promise<{ instructions: Instruction[]; program: Address }>;
+
+    /** @internal */
+    constructor(
+        private readonly input: DeployInput,
+        private readonly options: BufferOptions,
+    ) {}
+
+    /**
+     * The raw instructions, for your own transaction, and the program's
+     * address: create the loader's buffer, write the bytecode, create the
+     * program account and deploy. They fit 1232 bytes, and the deployer,
+     * `signers[0]`, is the only signer and pays `SIGMABUFFER_DEPOSIT`.
+     */
+    instructions(signers: Signers): Promise<{ instructions: Instruction[]; program: Address }> {
+        // The program's address has a random seed: plan once, so every call names the same program.
+        return (this.planned ??= plan({ ...this.input, deployer: signers[0]! }).then((d) => ({ instructions: d.instructions, program: d.programAddress })));
+    }
+
+    /** Sends them, and resolves to a client for the new program once confirmed. */
+    async send(signers: Signers): Promise<SigmaBuffer> {
+        const { instructions, program } = await this.instructions(signers);
+        const client = new SigmaBuffer(program, this.options);
+        // The first instruction is the plan's own compute limit; `message` sets one.
+        const { failure } = await client.sender(signers.slice(0, 1))([client.message(signers[0]!, instructions.slice(1))]);
+        if (failure) throw failure;
+        return client;
+    }
+}
+
+async function plan(input: DeployInput & { deployer: Address | TransactionSigner }) {
     if (input.immutable && input.upgradeAuthority) throw new Error("pass upgradeAuthority or immutable, not both");
     const { deployer } = input;
     const elf = getSigmaBufferProgram(input.authority);

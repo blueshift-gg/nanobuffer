@@ -1,30 +1,30 @@
 //! Write your program as if transactions had no size limit.
 //!
 //! A program has two inputs: instruction data, which one transaction limits,
-//! and accounts. A buffer is an account used as input: an argument that
-//! didn't fit the transaction, or data someone publishes for programs to
-//! read.
+//! and accounts. A buffer is an account used as input: data that didn't fit
+//! the transaction, or data someone publishes for programs to read.
 //!
 //! ```ignore
-//! // An argument of any size: inline when it fits, in a buffer when it doesn't.
-//! let proof = nanobuffer::argument(inline, accounts)?;
+//! // Data of any size: inline when it fits, in a buffer when it doesn't.
+//! let proof = Data::from_instruction(inline, accounts)?;
+//! // A buffer alone.
+//! let buffer = NanoBuffer::from_account_view(account)?;
 //! // Data published by the one key that can write to your own deployment.
-//! let table = nanobuffer::sigma::read(buffer, &MY_SIGMABUFFER)?;
+//! let table = SigmaBuffer::from_account_view(account, &MY_SIGMABUFFER)?;
 //! ```
 //!
-//! A buffer is `[authority: 32][data]`. The authority is who can change or
-//! close the buffer now. It doesn't say who wrote the bytes: anyone can fill
-//! a buffer and assign it to any key. So the reads are named for what they
-//! do show:
+//! A nanobuffer is `[authority: 32][data]`. The authority is who can change
+//! or close it now. It doesn't say who wrote the bytes: anyone can fill a
+//! buffer and assign it to any key. So:
 //!
 //! | Your program trusts the bytes because | Read with |
 //! |---|---|
-//! | it verifies them itself, in this instruction (a proof, a hash it knows) | [`argument`], or [`read`] for a buffer alone |
-//! | it verifies them over several transactions, and they must not change in between | [`read_frozen`], after the uploader assigned the buffer to your program's PDA |
-//! | of who published them (a keeper, a backend) | [`sigma::read`], on your own deployment |
+//! | it verifies them itself, in this instruction (a proof, a hash it knows) | [`Data::from_instruction`], or [`NanoBuffer::from_account_view`] |
+//! | it verifies them over several transactions, and they must not change in between | [`NanoBuffer::frozen`], after the writer assigned the buffer to your program's PDA |
+//! | of who published them (a keeper, a backend) | [`SigmaBuffer::from_account_view`], on your own deployment |
 //!
-//! [`Write`], [`Close`] and [`Assign`] call nanobuffer by CPI, so the
-//! transaction must include the nanobuffer program.
+//! The `write`, `close` and `assign` functions call the buffer program by
+//! CPI, so the transaction must include it.
 #![no_std]
 use pinocchio::{
     account::Ref,
@@ -38,15 +38,12 @@ use solana_address::address;
 /// The shared nanobuffer program.
 pub const ID: Address = address!("Buffer3k6hFxooeC7KURTBGgbqxdMaFZfDtuiSpfmk1f");
 
-/// Bytes in front of the data in a buffer: its authority's key.
+/// Bytes in front of the data in a nanobuffer: its authority's key.
 const HEADER: usize = 32;
 
-/// A buffer account's authority and data, given its owner and its bytes, for
-/// programs that don't use pinocchio's `AccountView` (Anchor:
+/// A nanobuffer account's authority and data, given its owner and its bytes,
+/// for programs that don't use pinocchio's `AccountView` (Anchor:
 /// `parse(buffer.owner, &buffer.try_borrow_data()?)`).
-///
-/// This checks nothing about the authority: compare it yourself, as
-/// [`read_frozen`] does, if the bytes must not change between transactions.
 ///
 /// Errors: [`IllegalOwner`](ProgramError::IllegalOwner) if nanobuffer doesn't
 /// own the account, [`InvalidAccountData`](ProgramError::InvalidAccountData)
@@ -64,231 +61,235 @@ pub fn parse<'a>(
     Ok((Address::new_from_array(*authority), data))
 }
 
-/// Borrows the data of a buffer, whoever wrote it.
-///
-/// For data your program verifies in this same instruction. It proves
-/// nothing about the writer, and the buffer's authority can rewrite the
-/// bytes before your next transaction: to verify over several, use
-/// [`read_frozen`].
-///
-/// Errors: those of [`parse`]; a borrow error if the buffer is mutably
-/// borrowed.
-pub fn read(buffer: &AccountView) -> Result<Ref<'_, [u8]>, ProgramError> {
-    borrow(buffer, |_| Ok(()))
-}
+/// A borrowed buffer of the shared nanobuffer program. Drop it before a
+/// `write` or `close` of the same account.
+pub struct NanoBuffer<'a>(Ref<'a, [u8]>);
 
-/// Borrows the data of a buffer that only your program can change: one whose
-/// authority is `holder`, a PDA of your program.
-///
-/// The uploader assigns the buffer to `holder`; from then on nobody can write
-/// to it or close it but your program, signing for the PDA. Anyone can assign
-/// any buffer to your PDA, so this still says nothing about who wrote the
-/// bytes: record the buffer's address at your first step, verify the bytes,
-/// and when done hand the buffer back with [`Assign`] so the uploader can
-/// close it for the deposit.
-///
-/// Errors: those of [`read`];
-/// [`InvalidAccountData`](ProgramError::InvalidAccountData) if `holder` is
-/// not the buffer's authority.
-pub fn read_frozen<'a>(
-    buffer: &'a AccountView,
-    holder: &Address,
-) -> Result<Ref<'a, [u8]>, ProgramError> {
-    borrow(buffer, |authority| {
-        if authority == holder {
-            Ok(())
-        } else {
-            Err(ProgramError::InvalidAccountData)
+impl<'a> NanoBuffer<'a> {
+    /// Borrows a buffer, whoever wrote it: for data your program verifies.
+    /// The only check is that nanobuffer owns the account.
+    ///
+    /// Errors: those of [`parse`]; a borrow error if the account is mutably
+    /// borrowed.
+    pub fn from_account_view(account: &'a AccountView) -> Result<Self, ProgramError> {
+        let bytes = account.try_borrow()?;
+        parse(&account.owner(), &bytes)?;
+        Ok(Self(bytes))
+    }
+
+    /// The data: the account's bytes after the authority.
+    pub fn data(&self) -> &[u8] {
+        &self.0[HEADER..]
+    }
+
+    /// Who can change or close the buffer now. Not who wrote it.
+    pub fn authority(&self) -> Address {
+        Address::new_from_array(*self.0.first_chunk::<HEADER>().unwrap())
+    }
+
+    /// The data, if only your program can change it: if the authority is
+    /// `holder`, a PDA of your program.
+    ///
+    /// For checks over several transactions. The writer assigns the buffer
+    /// to `holder`; from then on nobody can write to it or close it but your
+    /// program, signing for the PDA. Record the buffer's address at your
+    /// first step, and when done hand it back with
+    /// [`assign_signed`](Self::assign_signed) so the writer can close it for
+    /// the deposit.
+    ///
+    /// Errors: [`InvalidAccountData`](ProgramError::InvalidAccountData) if
+    /// `holder` is not the authority.
+    pub fn frozen(&self, holder: &Address) -> Result<&[u8], ProgramError> {
+        if &self.authority() != holder {
+            return Err(ProgramError::InvalidAccountData);
         }
-    })
-}
-
-/// An argument of any size, however it reached the program. Derefs to its bytes.
-pub enum Argument<'a> {
-    /// It fit the transaction: the bytes are in the instruction data.
-    Inline(&'a [u8]),
-    /// It didn't: the bytes are in a buffer.
-    Buffer(Ref<'a, [u8]>),
-}
-
-impl core::ops::Deref for Argument<'_> {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
-        match self {
-            Self::Inline(bytes) => bytes,
-            Self::Buffer(bytes) => bytes,
-        }
-    }
-}
-
-/// The argument a client sent with `sendWithArgument`: `inline` is the rest
-/// of your instruction data, `accounts` the accounts after your own.
-///
-/// With no accounts, the argument is `inline`, which may be empty. With
-/// exactly `[buffer]` and nothing inline, it is the buffer's data, read as
-/// [`read`] does: bytes for your program to verify, whoever wrote them.
-///
-/// Errors: [`InvalidArgument`](ProgramError::InvalidArgument) for any other
-/// shape, so nobody can supply both; otherwise those of [`read`].
-pub fn argument<'a>(
-    inline: &'a [u8],
-    accounts: &'a [AccountView],
-) -> Result<Argument<'a>, ProgramError> {
-    match accounts {
-        [] => Ok(Argument::Inline(inline)),
-        [buffer] if inline.is_empty() => read(buffer).map(Argument::Buffer),
-        _ => Err(ProgramError::InvalidArgument),
-    }
-}
-
-/// Drop the result before a [`Write`] or [`Close`] of the same buffer.
-fn borrow(
-    buffer: &AccountView,
-    check: impl FnOnce(&Address) -> ProgramResult,
-) -> Result<Ref<'_, [u8]>, ProgramError> {
-    let bytes = buffer.try_borrow()?;
-    check(&parse(&buffer.owner(), &bytes)?.0)?;
-    Ok(Ref::map(bytes, |bytes| &bytes[HEADER..]))
-}
-
-/// Writes `bytes` at `offset` of a buffer's data. On a fresh buffer, created
-/// in this same transaction, the write claims it: `authority` becomes its
-/// authority.
-///
-/// The bytes are copied next to their offset on the stack, 1,024 at a time,
-/// with one CPI per chunk (about 80 CU for the copy, on a CPI of about
-/// 1,200). Nothing is sent for empty `bytes`.
-pub struct Write<'a> {
-    pub buffer: &'a AccountView,
-    /// The buffer's authority. Signs.
-    pub authority: &'a AccountView,
-    pub offset: u32,
-    pub bytes: &'a [u8],
-}
-
-impl Write<'_> {
-    pub fn invoke(&self) -> ProgramResult {
-        self.invoke_signed(&[])
+        Ok(self.data())
     }
 
-    pub fn invoke_signed(&self, signers: &[Signer]) -> ProgramResult {
-        let at = self.offset.checked_add(HEADER as u32);
-        write(&ID, self.buffer, self.authority, at, self.bytes, signers)
-    }
-}
-
-/// Closes a buffer, sending its deposit to `authority`.
-pub struct Close<'a> {
-    pub buffer: &'a AccountView,
-    /// The buffer's authority. Signs, and receives the deposit.
-    pub authority: &'a AccountView,
-}
-
-impl Close<'_> {
-    pub fn invoke(&self) -> ProgramResult {
-        self.invoke_signed(&[])
+    /// Writes `bytes` at `offset` of a buffer's data, by CPI. `authority`
+    /// signs. On a fresh buffer, created in this same transaction, the write
+    /// claims it: `authority` becomes its authority.
+    ///
+    /// The bytes are copied next to their offset on the stack, 1,024 at a
+    /// time, with one CPI per chunk (about 80 CU for the copy, on a CPI of
+    /// about 1,200). Nothing is sent for empty `bytes`.
+    pub fn write(
+        buffer: &AccountView,
+        authority: &AccountView,
+        offset: u32,
+        bytes: &[u8],
+    ) -> ProgramResult {
+        Self::write_signed(buffer, authority, offset, bytes, &[])
     }
 
-    pub fn invoke_signed(&self, signers: &[Signer]) -> ProgramResult {
-        invoke(&ID, self.buffer, self.authority, &[], signers)
-    }
-}
-
-/// Hands a buffer to `new_authority`, which needn't sign. With your PDA as
-/// `authority` and its seeds in `invoke_signed`, this gives a buffer read
-/// with [`read_frozen`] back to its uploader.
-pub struct Assign<'a> {
-    pub buffer: &'a AccountView,
-    /// The current authority. Signs.
-    pub authority: &'a AccountView,
-    pub new_authority: &'a AccountView,
-}
-
-impl Assign<'_> {
-    pub fn invoke(&self) -> ProgramResult {
-        self.invoke_signed(&[])
+    /// [`write`](Self::write), with `authority` a PDA of your program.
+    pub fn write_signed(
+        buffer: &AccountView,
+        authority: &AccountView,
+        offset: u32,
+        bytes: &[u8],
+        signers: &[Signer],
+    ) -> ProgramResult {
+        let at = offset.checked_add(HEADER as u32);
+        write(&ID, buffer, authority, at, bytes, signers)
     }
 
-    pub fn invoke_signed(&self, signers: &[Signer]) -> ProgramResult {
+    /// Closes a buffer by CPI, sending its deposit to `authority`, who signs.
+    pub fn close(buffer: &AccountView, authority: &AccountView) -> ProgramResult {
+        Self::close_signed(buffer, authority, &[])
+    }
+
+    /// [`close`](Self::close), with `authority` a PDA of your program.
+    pub fn close_signed(
+        buffer: &AccountView,
+        authority: &AccountView,
+        signers: &[Signer],
+    ) -> ProgramResult {
+        invoke(&ID, buffer, authority, &[], signers)
+    }
+
+    /// Hands a buffer to `new_authority` by CPI. `authority` signs.
+    pub fn assign(
+        buffer: &AccountView,
+        authority: &AccountView,
+        new_authority: &AccountView,
+    ) -> ProgramResult {
+        Self::assign_signed(buffer, authority, new_authority, &[])
+    }
+
+    /// [`assign`](Self::assign), with `authority` a PDA of your program: how
+    /// a buffer read with [`frozen`](Self::frozen) goes back to its writer.
+    pub fn assign_signed(
+        buffer: &AccountView,
+        authority: &AccountView,
+        new_authority: &AccountView,
+        signers: &[Signer],
+    ) -> ProgramResult {
         invoke_signed(
             &InstructionView {
                 program_id: &ID,
                 data: &[0],
                 accounts: &[
-                    InstructionAccount::writable(self.buffer.address()),
-                    InstructionAccount::writable_signer(self.authority.address()),
-                    InstructionAccount::readonly(self.new_authority.address()),
+                    InstructionAccount::writable(buffer.address()),
+                    InstructionAccount::writable_signer(authority.address()),
+                    InstructionAccount::readonly(new_authority.address()),
                 ],
             },
-            &[self.buffer, self.authority, self.new_authority],
+            &[buffer, authority, new_authority],
             signers,
         )
     }
 }
 
-/// Your own sigmabuffer deployment: one authority compiled in, and buffers
-/// that hold nothing but your data. `program` is your deployment's address.
-pub mod sigma {
-    use super::*;
+/// Data of any size, however it reached the program. Derefs to its bytes.
+pub enum Data<'a> {
+    /// It fit the transaction: the bytes are in the instruction data.
+    Inline(&'a [u8]),
+    /// It didn't: the bytes are in a buffer.
+    Buffer(NanoBuffer<'a>),
+}
 
-    /// Borrows the data of a buffer of your sigmabuffer `program`. Only the
-    /// key compiled into that program can write, so the owner is the whole
-    /// check: [`IllegalOwner`](ProgramError::IllegalOwner) if it differs.
-    pub fn read<'a>(
+impl<'a> Data<'a> {
+    /// What a client sent with `write(data, build)`: `inline` is the rest of
+    /// your instruction data, `accounts` the accounts after your own.
+    ///
+    /// With no accounts, the data is `inline`, which may be empty. With
+    /// exactly `[buffer]` and nothing inline, it is the buffer's data, read
+    /// as [`NanoBuffer::from_account_view`] does: bytes for your program to
+    /// verify, whoever wrote them.
+    ///
+    /// Errors: [`InvalidArgument`](ProgramError::InvalidArgument) for any
+    /// other shape, so nobody can supply both; otherwise those of
+    /// [`NanoBuffer::from_account_view`].
+    pub fn from_instruction(
+        inline: &'a [u8],
+        accounts: &'a [AccountView],
+    ) -> Result<Self, ProgramError> {
+        match accounts {
+            [] => Ok(Self::Inline(inline)),
+            [buffer] if inline.is_empty() => {
+                NanoBuffer::from_account_view(buffer).map(Self::Buffer)
+            }
+            _ => Err(ProgramError::InvalidArgument),
+        }
+    }
+}
+
+impl core::ops::Deref for Data<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Inline(bytes) => bytes,
+            Self::Buffer(buffer) => buffer.data(),
+        }
+    }
+}
+
+/// A borrowed buffer of your own sigmabuffer deployment: one authority
+/// compiled in, and accounts that hold nothing but your data. `program` is
+/// your deployment's address.
+pub struct SigmaBuffer<'a>(Ref<'a, [u8]>);
+
+impl<'a> SigmaBuffer<'a> {
+    /// Borrows a buffer of your sigmabuffer `program`. Only the key compiled
+    /// into that program can write, so the owner is the whole check:
+    /// [`IllegalOwner`](ProgramError::IllegalOwner) if it differs.
+    pub fn from_account_view(
         account: &'a AccountView,
         program: &Address,
-    ) -> Result<Ref<'a, [u8]>, ProgramError> {
+    ) -> Result<Self, ProgramError> {
         if !account.owned_by(program) {
             return Err(ProgramError::IllegalOwner);
         }
-        account.try_borrow()
+        account.try_borrow().map(Self)
     }
 
-    /// Writes `bytes` at `offset` of a buffer of your sigmabuffer, as
-    /// [`Write`](super::Write) does.
-    pub struct Write<'a> {
-        pub program: &'a Address,
-        pub buffer: &'a AccountView,
-        /// The key compiled into the program. Signs.
-        pub authority: &'a AccountView,
-        pub offset: u32,
-        pub bytes: &'a [u8],
+    /// The data: the whole account.
+    pub fn data(&self) -> &[u8] {
+        &self.0
     }
 
-    impl Write<'_> {
-        pub fn invoke(&self) -> ProgramResult {
-            self.invoke_signed(&[])
-        }
-
-        pub fn invoke_signed(&self, signers: &[Signer]) -> ProgramResult {
-            let at = Some(self.offset);
-            write(
-                self.program,
-                self.buffer,
-                self.authority,
-                at,
-                self.bytes,
-                signers,
-            )
-        }
+    /// Writes `bytes` at `offset` of a buffer of `program`, by CPI, as
+    /// [`NanoBuffer::write`] does. `authority` is the key compiled in.
+    pub fn write(
+        program: &Address,
+        buffer: &AccountView,
+        authority: &AccountView,
+        offset: u32,
+        bytes: &[u8],
+    ) -> ProgramResult {
+        Self::write_signed(program, buffer, authority, offset, bytes, &[])
     }
 
-    /// Closes a buffer of your sigmabuffer, sending its deposit to `authority`.
-    pub struct Close<'a> {
-        pub program: &'a Address,
-        pub buffer: &'a AccountView,
-        /// The key compiled into the program. Signs, and receives the deposit.
-        pub authority: &'a AccountView,
+    /// [`write`](Self::write), with `authority` a PDA of your program.
+    pub fn write_signed(
+        program: &Address,
+        buffer: &AccountView,
+        authority: &AccountView,
+        offset: u32,
+        bytes: &[u8],
+        signers: &[Signer],
+    ) -> ProgramResult {
+        write(program, buffer, authority, Some(offset), bytes, signers)
     }
 
-    impl Close<'_> {
-        pub fn invoke(&self) -> ProgramResult {
-            self.invoke_signed(&[])
-        }
+    /// Closes a buffer of `program` by CPI, sending its deposit to `authority`.
+    pub fn close(
+        program: &Address,
+        buffer: &AccountView,
+        authority: &AccountView,
+    ) -> ProgramResult {
+        Self::close_signed(program, buffer, authority, &[])
+    }
 
-        pub fn invoke_signed(&self, signers: &[Signer]) -> ProgramResult {
-            invoke(self.program, self.buffer, self.authority, &[], signers)
-        }
+    /// [`close`](Self::close), with `authority` a PDA of your program.
+    pub fn close_signed(
+        program: &Address,
+        buffer: &AccountView,
+        authority: &AccountView,
+        signers: &[Signer],
+    ) -> ProgramResult {
+        invoke(program, buffer, authority, &[], signers)
     }
 }
 

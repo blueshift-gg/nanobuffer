@@ -72,7 +72,7 @@ const writeEncoder = getStructEncoder([
  * Writes `bytes` at `offset` into the buffer's data. In nanobuffer the first
  * Write to a fresh buffer claims it for `authority`, so it must be in the
  * transaction that creates the account: in between, anyone could claim the
- * buffer and close it for the deposit. `planUpload` does this for you.
+ * buffer and close it for the deposit. The client does this for you.
  */
 export function getWriteInstruction(input: BufferAccounts & { offset: number; bytes: Uint8Array }): BufferInstruction {
     const tag = headerSize(input.program) + input.offset;

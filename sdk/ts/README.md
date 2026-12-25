@@ -1,19 +1,23 @@
 # @blueshift-gg/nanobuffer
 
-Send a Solana program an argument of any size, or publish data for programs to read.
+Write data of any size where a Solana program can read it.
 
 ```ts
-await sendWithArgument(client, proof, (argument) => [
-    { programAddress: VERIFIER, accounts: argument.accounts, data: Uint8Array.from([...hash, ...argument.data]) },
-]);
+const nano = new NanoBuffer({ rpc, unitPrice: 1_000 });
+
+await nano
+    .write(proof, (data) => [
+        { programAddress: VERIFIER, accounts: data.accounts, data: Uint8Array.from([...hash, ...data.bytes]) },
+    ])
+    .send([signer]);
 ```
 
-If the argument fits the transaction it travels inline. If not, it is uploaded to a buffer account, and your instructions and the buffer's close go in one transaction, so the deposit comes back. The program reads it with `nanobuffer::argument` (crate `nanobuffer`).
+If the proof fits the transaction it travels inline. If not, it is written to a buffer account, and your instruction and the buffer's close go in one transaction, so the deposit comes back. The program reads it with `Data::from_instruction` (crate `nanobuffer`).
 
 ```ts
-const buffer = await publish(client, "table", table, { program });
+const buffer = await nano.write(table, { seed: "table" }).send([signer]);
 ```
 
-`program` is your own copy of sigmabuffer, so only your key can write the account. `client` is a Kit client with a payer and an RPC. Options, errors, recovery, wallets, web3.js and the plan layer are in the [repository](https://github.com/blueshift-gg/nanobuffer#in-your-client). `@blueshift-gg/nanobuffer/sigma` deploys your own single-writer copy.
+Without a callback the buffer stays open for programs to read. Recovery, wallets, web3.js and your own sigmabuffer (`@blueshift-gg/nanobuffer/sigma`) are in the [repository](https://github.com/blueshift-gg/nanobuffer#in-your-client).
 
 License: MIT

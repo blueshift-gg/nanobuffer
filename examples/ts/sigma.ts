@@ -1,27 +1,24 @@
-// Deploy your own sigmabuffer, then publish to it: only your key can ever write its accounts.
+// Deploy your own sigmabuffer, publish to it, close:
+//   SIGNER=key.json RPC_URL=http://127.0.0.1:8899 npx vite-node examples/ts/sigma.ts <file>
 import { readFileSync } from "node:fs";
-import { createClient } from "@solana/kit";
-import { solanaRpc } from "@solana/kit-plugin-rpc";
-import { signerFromFile } from "@solana/kit-plugin-signer";
-import { getCloseInstruction, publish } from "@blueshift-gg/nanobuffer";
-import { getSigmaBufferDeployment } from "@blueshift-gg/nanobuffer/sigma";
+import { createKeyPairSignerFromBytes, createSolanaRpc } from "@solana/kit";
+import { SigmaBuffer } from "@blueshift-gg/nanobuffer/sigma";
 
-const client = await createClient()
-    .use(signerFromFile(process.env.SIGNER!))
-    .use(solanaRpc({ rpcUrl: process.env.RPC_URL ?? "https://api.devnet.solana.com" }));
+const rpc = createSolanaRpc(process.env.RPC_URL ?? "https://api.devnet.solana.com");
+const signer = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(process.env.SIGNER!, "utf8"))));
 
-// Once. Keep `program`: it is the address your on-chain program checks.
-const deployment = await getSigmaBufferDeployment({ authority: client.payer.address, deployer: client.payer });
-await client.sendTransaction(deployment.instructions);
-const program = deployment.programAddress;
-console.log("program", program);
+// Once. Keep `sigma.program`: it is the address your on-chain program checks.
+const sigma = await SigmaBuffer.deploy({ authority: signer.address }, { rpc }).send([signer]);
+console.log("program", sigma.program);
 
 // A program can be called from the slot after its deploy.
 await new Promise((resolve) => setTimeout(resolve, 1000));
 
 const table = readFileSync(process.argv[2]!);
-const buffer = await publish(client, "table", table, { program });
+const buffer = await sigma.write(table, { seed: "table" }).send([signer]);
 console.log("published at", buffer.address);
 
-await client.sendTransaction([getCloseInstruction(buffer)]);
+// Any time later, from the address alone:
+const again = new SigmaBuffer(sigma.program, { rpc });
+await again.close(buffer).send([signer]);
 console.log("closed");

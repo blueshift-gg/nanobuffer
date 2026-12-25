@@ -1,8 +1,8 @@
-// Without a Kit client: give the call a way to send and a way to read.
+// With web3.js, or any other sender: give the client a way to send and a way to read.
 import { readFileSync } from "node:fs";
 import { Connection, Keypair, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { address } from "@solana/kit";
-import { sendWithArgument, type Transport } from "@blueshift-gg/nanobuffer";
+import { NanoBuffer, type Transport } from "@blueshift-gg/nanobuffer";
 
 const connection = new Connection(process.env.RPC_URL ?? "https://api.devnet.solana.com", "confirmed");
 const keypair = await Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.SIGNER!, "utf8"))));
@@ -27,8 +27,10 @@ const transport: Transport = {
     read: async (address) => (await connection.getAccountInfo(new PublicKey(address)))?.data ?? null,
 };
 
+// The transport signs, so `send` takes the authority's address.
+const nano = new NanoBuffer({ transport, version: 0 });
 // Your instructions are plain Kit instructions: { programAddress, accounts, data }.
-await sendWithArgument(transport, proof, { authority, version: 0 }, (argument) => [
-    { programAddress: VERIFIER, accounts: argument.accounts, data: Uint8Array.from([...hash, ...argument.data]) },
-]);
+await nano
+    .write(proof, (data) => [{ programAddress: VERIFIER, accounts: data.accounts, data: Uint8Array.from([...hash, ...data.bytes]) }])
+    .send([address(authority)]);
 console.log("verified");
