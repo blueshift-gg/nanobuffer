@@ -198,24 +198,70 @@ describe("e2e: an argument of any size", () => {
         await closeBuffers(client, [{ address: published.address, deposit: 0n }]);
     });
 
+    it("checks what it can before spending: the final transaction must fit, and the wallet must agree", async () => {
+        const large = new Uint8Array(randomBytes(9_000));
+        const before = (await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value;
+        const tooBig = () => [{ programAddress: VERIFIER, data: new Uint8Array(5_000) }];
+        await expect(sendWithArgument(client, large, tooBig)).rejects.toThrow(RangeError);
+        // A wallet that declines: nothing was signed, so nothing exists.
+        const declining = clientFor({ address: signer.address, signTransactions: () => Promise.reject(new Error("declined")) } as unknown as KeyPairSigner);
+        const error: UploadError = await sendWithArgument(declining, large, verify(await sha256(large))).then(() => null as never, (e) => e);
+        expect([error.reason, (error.cause as Error).message]).toEqual(["create", "declined"]);
+        expect(await accountData(error.address)).toBeNull();
+        expect((await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value).toBe(before);
+    });
+
+    it("is not blocked by lamports a stranger sent to the buffer's address", async () => {
+        const proof = new Uint8Array(randomBytes(9_000));
+        const target = await bufferOf(proof);
+        const transfer = { programAddress: address("11111111111111111111111111111111"), accounts: [{ address: signer.address, role: AccountRole.WRITABLE_SIGNER, signer }, { address: target, role: AccountRole.WRITABLE }], data: Uint8Array.from([2, 0, 0, 0, ...new Uint8Array(new BigUint64Array([1_000_000n]).buffer)]) };
+        await client.sendTransaction(transfer);
+        expect((await client.rpc.getBalance(target, { commitment: "confirmed" }).send()).value).toBe(1_000_000n);
+        await sendWithArgument(client, proof, verify(await sha256(proof)));
+        expect(await accountData(target)).toBeNull();
+    });
+
+    it("treats a lost reply as success when the chain shows the transaction landed, and never runs it twice", async () => {
+        const proof = new Uint8Array(randomBytes(9_000));
+        const hash = await sha256(proof);
+        let finals = 0;
+        // Lands the final transaction, then loses the reply.
+        const lossy = { read: accountData, send: async (m: UploadTransaction) => {
+            await web3Send(m);
+            if (m.instructions.some((ix) => ix.programAddress === VERIFIER) && ++finals) throw new Error("reply lost");
+        } };
+        await expect(sendWithArgument(lossy, proof, { authority: signer.address }, verify(hash))).resolves.toBeUndefined();
+        expect(finals).toBe(1);
+        expect(await accountData(await bufferOf(proof))).toBeNull();
+        // A transaction that closes a buffer can't land twice: the second copy fails as a whole.
+        const { upload, transaction } = await planSend(proof, { authority: signer }, verify(hash));
+        await publish(client, upload!.seed, proof);
+        await web3Send(transaction);
+        await expect(web3Send(transaction)).rejects.toThrow();
+    });
+
     it("fails at once, with the reason, when the payer cannot fund the buffer", async () => {
         const broke = clientFor(await generateKeyPairSigner());
         const started = Date.now();
         const error: UploadError = await sendWithArgument(broke, new Uint8Array(20_000), () => []).then(() => null as never, (e) => e);
         expect(error.reason).toBe("create");
-        expect(error.cause).toBeTruthy();
+        expect(error.message).toMatch(/needs 0\.\d+ SOL more/);
         expect(Date.now() - started).toBeLessThan(5_000);
     });
 
-    it("PROBE thresholds", async () => {
+    it("switches to a buffer at the size where the transaction is full", async () => {
+        const largestInline: Record<string, number> = {};
         for (const version of ["legacy", 0, 1] as const) {
-            let lo = 0, hi = 4096;
+            let [lo, hi] = [0, 4096];
             while (lo < hi) {
                 const n = (lo + hi + 1) >> 1;
-                if ((await planSend(new Uint8Array(n), { authority: signer, version }, verify(new Uint8Array(32)))).upload) hi = n - 1; else lo = n;
+                if ((await planSend(new Uint8Array(n), { authority: signer, version }, verify(new Uint8Array(32)))).upload) hi = n - 1;
+                else lo = n;
             }
-            console.log("PROBE inline up to", version, lo);
+            largestInline[version] = lo;
         }
+        // For the example's instruction: one program, a 32-byte hash, one signer, explicit limits.
+        expect(largestInline).toEqual({ legacy: 982, 0: 980, 1: 3882 });
     });
 });
 

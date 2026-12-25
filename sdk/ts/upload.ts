@@ -28,6 +28,7 @@ import {
     type ClientWithRpc,
     type Base58EncodedBytes,
     type GetAccountInfoApi,
+    type GetBalanceApi,
     type GetBlockHeightApi,
     type GetLatestBlockhashApi,
     type GetProgramAccountsApi,
@@ -42,7 +43,7 @@ import {
     type TransactionSigner,
     type TransactionVersion,
 } from "@solana/kit";
-import { createAccountWithSeed, getCloseInstruction, getWriteInstruction, headerSize, meta, NANOBUFFER_PROGRAM_ADDRESS, rentExemption, toAddress, type BufferAccounts } from "./program";
+import { createBufferAccount, getCloseInstruction, getWriteInstruction, headerSize, meta, NANOBUFFER_PROGRAM_ADDRESS, rentExemption, toAddress, type BufferAccounts } from "./program";
 
 /** One transaction of an upload: a Kit transaction message with its fee payer and exact limits set. */
 export type UploadTransaction = TransactionMessage & TransactionMessageWithFeePayer;
@@ -164,8 +165,8 @@ export async function planUpload(data: Uint8Array, options: PlanOptions): Promis
     const write = (offset: number, bytes: Uint8Array) => getWriteInstruction({ address, authority, program, offset, bytes });
     const createMessage = (bytes: Uint8Array) =>
         message(
-            [createAccountWithSeed({ payer, newAccount: address, base: authority, seed, lamports: deposit, space: size, owner: program }), write(0, bytes)],
-            BUILTIN_UNITS + writeUnits(bytes.length, header > 0, toAddress(authority)),
+            [...createBufferAccount({ payer, newAccount: address, base: authority, seed, lamports: deposit, space: size, owner: program }), write(0, bytes)],
+            3 * BUILTIN_UNITS + writeUnits(bytes.length, header > 0, toAddress(authority)),
         );
     const writeMessage = (offset: number, bytes: Uint8Array) => message([write(offset, bytes)], writeUnits(bytes.length, header > 0));
 
@@ -200,7 +201,7 @@ export async function planUpload(data: Uint8Array, options: PlanOptions): Promis
 
 /** A Kit client: `createClient().use(payer(signer)).use(solanaRpc({ rpcUrl }))`. */
 export type KitClient = ClientWithPayer &
-    ClientWithRpc<GetAccountInfoApi & GetBlockHeightApi & GetLatestBlockhashApi & GetSignatureStatusesApi & SendTransactionApi> & {
+    ClientWithRpc<GetAccountInfoApi & GetBalanceApi & GetBlockHeightApi & GetLatestBlockhashApi & GetSignatureStatusesApi & SendTransactionApi> & {
         sendTransaction(transaction: UploadTransaction): Promise<unknown>;
     };
 
@@ -298,6 +299,14 @@ function parties(client: KitClient | Transport, options: Partial<PlanOptions>) {
     return { kit, authority, payer: options.payer ?? kit?.payer ?? authority };
 }
 
+const reader = (client: KitClient | Transport): Transport["read"] =>
+    "rpc" in client
+        ? async (address) => {
+              const account = await fetchEncodedAccount(client.rpc, address, { commitment: "confirmed" });
+              return account.exists ? (account.data as Uint8Array) : null;
+          }
+        : client.read;
+
 /** What an error says when the buffer is left holding its deposit. */
 const held = (plan: UploadPlan) => `${plan.address} holds ${Number(plan.deposit) / 1e9} SOL: run the same call again to carry on (nothing is uploaded twice), or close it`;
 
@@ -310,23 +319,28 @@ async function execute(client: KitClient | Transport, plan: UploadPlan, options:
     const { kit, authority, payer } = parties(client, options);
     const { address } = plan;
     const concurrency = options.concurrency ?? 10;
-    const read: Transport["read"] = kit
-        ? async (address) => {
-              const account = await fetchEncodedAccount(kit.rpc, address, { commitment: "confirmed" });
-              return account.exists ? (account.data as Uint8Array) : null;
-          }
-        : (client as Transport).read;
+    const readAccount = reader(client);
     const signers = [payer, authority].filter((who): who is TransactionSigner => typeof who !== "string").filter((signer, i, all) => all.findIndex((other) => other.address === signer.address) === i);
     const sendAll = kit ? viaKit(kit, signers, concurrency) : viaTransport(client as Transport, concurrency);
     const program = options.program ?? NANOBUFFER_PROGRAM_ADDRESS;
     const total = plan.writes.reduce((n, write) => n + chunkLength(write, program), 0);
 
-    let account = await read(address);
+    // An account without data isn't a buffer yet: at most someone sent lamports to its address.
+    const read = async () => {
+        const data = await readAccount(address);
+        return data?.length ? data : null;
+    };
+    let account = await read();
     if (account && replace && account.length !== plan.size) {
         // Another size can't be patched: close the old buffer, which refunds its deposit, and start over.
         const failure = await sendAll([closing(plan, options, payer)]).catch((e: unknown) => e);
-        account = await read(address);
+        account = await read();
         if (account) throw new UploadError("size", address, `${address} holds data of another size and couldn't be closed`, { cause: failure });
+    }
+    if (!account && kit) {
+        const needed = plan.deposit + 5_000n * BigInt(plan.writes.length + 1);
+        const { value: balance } = await kit.rpc.getBalance(toAddress(payer), { commitment: "confirmed" }).send();
+        if (balance < needed) throw new UploadError("create", address, `${toAddress(payer)} needs ${Number(needed - balance) / 1e9} SOL more: ${Number(plan.deposit) / 1e9} for the deposit, which comes back, and fees`);
     }
     for (let stalls = 0; ; ) {
         const missing = account ? plan.missing(account) : plan.writes.map((_, i) => i).slice(1);
@@ -340,7 +354,7 @@ async function execute(client: KitClient | Transport, plan: UploadPlan, options:
         const failure = await sendAll(account ? writes : [plan.create, ...writes], !account).catch((e: unknown) => {
             throw account ? new UploadError("incomplete", address, `nothing was signed. ${held(plan)}`, { cause: e }) : new UploadError("create", address, `the buffer ${address} wasn't created`, { cause: e });
         });
-        const now = await read(address);
+        const now = await read();
         if (!now) throw new UploadError(account ? "incomplete" : "create", address, account ? `the buffer ${address} was closed during the upload` : `the buffer ${address} wasn't created`, { cause: failure });
         stalls = account && plan.missing(now).length === missing.length ? stalls + 1 : 0;
         if (stalls === STALLS) throw new UploadError("incomplete", address, `${missing.length} of ${plan.writes.length} chunks are still missing. ${held(plan)}`, { cause: failure });
@@ -389,7 +403,9 @@ export async function planSend(data: Uint8Array, options: PlanOptions, build: Bu
     const upload = await planUpload(data, options);
     const buffer = { address: upload.address, authority, program: options.program ?? NANOBUFFER_PROGRAM_ADDRESS };
     const accounts = [meta(buffer.address, AccountRole.READONLY), meta(authority, AccountRole.READONLY_SIGNER)];
-    return { upload, transaction: message([...(await build({ data: new Uint8Array(), accounts })), getCloseInstruction(buffer)]) };
+    const transaction = message([...(await build({ data: new Uint8Array(), accounts })), getCloseInstruction(buffer)]);
+    if (getTransactionMessageSize(transaction) > getTransactionMessageSizeLimit(transaction)) throw new RangeError("your instructions don't fit one transaction, even with the argument in a buffer");
+    return { upload, transaction };
 }
 
 /**
@@ -401,7 +417,11 @@ export async function planSend(data: Uint8Array, options: PlanOptions, build: Bu
  * `data` is uploaded to a buffer, and your instructions and the buffer's
  * close go in one transaction: your program reads the bytes and the deposit
  * comes back, or neither happens. Resolves to what sending the transaction
- * resolved to. This is `planSend`, carried out.
+ * resolved to, or to `undefined` if its reply was lost and the closed buffer
+ * shows it landed. This is `planSend`, carried out.
+
+ * After an upload the transaction can run only once, since it closes the
+ * buffer: a rerun after a lost reply cannot repeat your instructions.
  *
  * If the upload gives up, or that transaction fails, the buffer is kept and
  * the `UploadError` names it. Running the same call again finds it (see
@@ -423,6 +443,8 @@ export async function sendWithArgument(client: KitClient | Transport, data: Uint
         return await ("rpc" in client ? client.sendTransaction(transaction) : client.send(transaction));
     } catch (e) {
         if (!upload) throw e;
+        // The close is in that transaction, so a buffer that is gone means it landed and only the reply was lost.
+        if (!(await reader(client)(upload.address))?.length) return undefined;
         throw new UploadError("send", upload.address, `the transaction failed. ${held(upload)}`, { cause: e });
     }
 }

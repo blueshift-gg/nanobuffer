@@ -144,7 +144,7 @@ export async function getSigmaBufferDeployment(input: {
     const create = async (space: number) => {
         const seed = randomSeed();
         const address = await createAddressWithSeed({ baseAddress: toAddress(deployer), programAddress: owner, seed });
-        return { address, ix: createAccountWithSeed({ payer: deployer, newAccount: address, base: deployer, seed, lamports: rentExemption(space), space, owner }) };
+        return { address, ix: createAccountWithSeed({ payer: deployer, newAccount: address, seed, lamports: rentExemption(space), space, owner }) };
     };
     const loaderBuffer = await create(LOADER_BUFFER_HEADER + elf.length);
     const program = await create(LOADER_PROGRAM_SIZE);

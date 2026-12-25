@@ -94,21 +94,31 @@ export function getAssignInstruction(input: Omit<BufferAccounts, "program"> & { 
 
 export const SYSTEM_PROGRAM_ADDRESS = address("11111111111111111111111111111111");
 
-const createAccountWithSeedEncoder = getStructEncoder([
-    ["discriminator", getU32Encoder()],
-    ["base", getAddressEncoder()],
-    ["seed", addEncoderSizePrefix(getUtf8Encoder(), getU64Encoder())],
-    ["lamports", getU64Encoder()],
-    ["space", getU64Encoder()],
-    ["owner", getAddressEncoder()],
-]);
+const seedEncoder = addEncoderSizePrefix(getUtf8Encoder(), getU64Encoder());
+const createAccountWithSeedEncoder = getStructEncoder([["discriminator", getU32Encoder()], ["base", getAddressEncoder()], ["seed", seedEncoder], ["lamports", getU64Encoder()], ["space", getU64Encoder()], ["owner", getAddressEncoder()]]);
 
 /**
- * System Program CreateAccountWithSeed: creates `newAccount`, which must be
- * `createAddressWithSeed(base, seed, owner)`. Only `payer` and `base` sign;
- * `base` is listed separately only when it isn't the payer.
+ * System Program CreateAccountWithSeed, in one instruction. It fails on an
+ * address that already holds lamports, so it is only for seeds nobody can
+ * predict: the sigmabuffer deploy's.
  */
-export function createAccountWithSeed(input: {
+export function createAccountWithSeed(input: { payer: Address | TransactionSigner; newAccount: Address; seed: string; lamports: bigint; space: number; owner: Address }): BufferInstruction {
+    const data = createAccountWithSeedEncoder.encode({ discriminator: 3, base: toAddress(input.payer), seed: input.seed, lamports: input.lamports, space: BigInt(input.space), owner: input.owner });
+    return { programAddress: SYSTEM_PROGRAM_ADDRESS, accounts: [meta(input.payer, AccountRole.WRITABLE_SIGNER), meta(input.newAccount, AccountRole.WRITABLE)], data: Uint8Array.from(data) };
+}
+
+const transferEncoder = getStructEncoder([["discriminator", getU32Encoder()], ["lamports", getU64Encoder()]]);
+const allocateWithSeedEncoder = getStructEncoder([["discriminator", getU32Encoder()], ["base", getAddressEncoder()], ["seed", seedEncoder], ["space", getU64Encoder()], ["owner", getAddressEncoder()]]);
+const assignWithSeedEncoder = getStructEncoder([["discriminator", getU32Encoder()], ["base", getAddressEncoder()], ["seed", seedEncoder], ["owner", getAddressEncoder()]]);
+
+/**
+ * Creates `newAccount`, which must be `createAddressWithSeed(base, seed,
+ * owner)`, with three System Program instructions: Transfer, AllocateWithSeed
+ * and AssignWithSeed. Unlike CreateAccountWithSeed, these work on an address
+ * that already holds lamports, so nobody can block a buffer's address by
+ * sending it some. Only `payer` and `base` sign.
+ */
+export function createBufferAccount(input: {
     payer: Address | TransactionSigner;
     newAccount: Address;
     base: Address | TransactionSigner;
@@ -116,11 +126,16 @@ export function createAccountWithSeed(input: {
     lamports: bigint;
     space: number;
     owner: Address;
-}): BufferInstruction {
-    const accounts = [meta(input.payer, AccountRole.WRITABLE_SIGNER), meta(input.newAccount, AccountRole.WRITABLE)];
-    if (toAddress(input.base) !== toAddress(input.payer)) accounts.push(meta(input.base, AccountRole.READONLY_SIGNER));
-    const data = createAccountWithSeedEncoder.encode({ discriminator: 3, base: toAddress(input.base), seed: input.seed, lamports: input.lamports, space: BigInt(input.space), owner: input.owner });
-    return { programAddress: SYSTEM_PROGRAM_ADDRESS, accounts, data: Uint8Array.from(data) };
+}): BufferInstruction[] {
+    const { seed, owner } = input;
+    const base = toAddress(input.base);
+    const seeded = [meta(input.newAccount, AccountRole.WRITABLE), meta(input.base, AccountRole.READONLY_SIGNER)];
+    const system = (accounts: (AccountMeta | AccountSignerMeta)[], data: ArrayLike<number>): BufferInstruction => ({ programAddress: SYSTEM_PROGRAM_ADDRESS, accounts, data: Uint8Array.from(data) });
+    return [
+        system([meta(input.payer, AccountRole.WRITABLE_SIGNER), meta(input.newAccount, AccountRole.WRITABLE)], transferEncoder.encode({ discriminator: 2, lamports: input.lamports })),
+        system(seeded, allocateWithSeedEncoder.encode({ discriminator: 9, base, seed, space: BigInt(input.space), owner })),
+        system(seeded, assignWithSeedEncoder.encode({ discriminator: 10, base, seed, owner })),
+    ];
 }
 
 /** Rent-exempt lamports for an account of `space` bytes: 6,960 per byte, 128 bytes of overhead included. */

@@ -100,7 +100,7 @@ describe("nanobuffer SDK", () => {
         const data = new Uint8Array(1_000);
         for (const [words, units] of [[0, 39], [1, 42], [3, 48]] as const) {
             const plan = await planUpload(data, { authority: key(words) });
-            expect(getTransactionMessageComputeUnitLimit(plan.create)).to.equal(150 + units + 10);
+            expect(getTransactionMessageComputeUnitLimit(plan.create)).to.equal(3 * 150 + units + 10);
             expect(getTransactionMessageComputeUnitLimit(plan.writes[0]!)).to.equal(31 + 10);
         }
         expect(getTransactionMessageComputeUnitLimit((await planUpload(data, { authority, program: sigma })).writes[0]!)).to.equal(30 + 10);
@@ -114,13 +114,15 @@ describe("nanobuffer SDK", () => {
         ] as const) {
             const expected = await PublicKey.createWithSeed(new PublicKey(authority), plan.seed, new PublicKey(owner));
             expect(plan.address).to.equal(expected.toBase58());
-            const create = plan.create.instructions.find((ix) => ix.programAddress === SYSTEM)!;
+            const create = plan.create.instructions.filter((ix) => ix.programAddress === SYSTEM);
             const space = data.length + (owner === sigma ? 0 : 32);
             expect(plan.deposit).to.equal(BigInt((space + 128) * 6_960));
-            const reference = SystemProgram.createAccountWithSeed({ fromPubkey: new PublicKey(authority), newAccountPubkey: expected, basePubkey: new PublicKey(authority), seed: plan.seed, lamports: Number(plan.deposit), space, programId: new PublicKey(owner) });
-            expect(Buffer.from(create.data!).equals(reference.data)).to.equal(true);
-            // Payer is the base, so it is listed once, and the buffer doesn't sign.
-            expect(create.accounts!.map((a) => [a.address, a.role])).to.deep.equal([[authority, 3], [expected.toBase58(), 1]]);
+            // Transfer, allocate and assign with seed, which also work on an address someone already funded.
+            const base = { accountPubkey: expected, basePubkey: new PublicKey(authority), seed: plan.seed, programId: new PublicKey(owner) };
+            const reference = [SystemProgram.transfer({ fromPubkey: new PublicKey(authority), toPubkey: expected, lamports: Number(plan.deposit) }), SystemProgram.allocate({ ...base, space }), SystemProgram.assign(base)];
+            expect(create.map((ix) => Buffer.from(ix.data!).toString("hex"))).to.deep.equal(reference.map((ix) => Buffer.from(ix.data).toString("hex")));
+            // Only the authority signs: the buffer never does.
+            expect(create.map((ix) => ix.accounts!.map((a) => [a.address, a.role]))).to.deep.equal([[[authority, 3], [expected.toBase58(), 1]], [[expected.toBase58(), 1], [authority, 2]], [[expected.toBase58(), 1], [authority, 2]]]);
             // The first write rides in the same transaction as the create.
             expect(plan.create.instructions.some((ix) => ix.programAddress === owner)).to.equal(true);
         }
@@ -133,8 +135,9 @@ describe("nanobuffer SDK", () => {
         // A separate payer: the authority signs as the base.
         const payer = randomAddress();
         const paid = await planUpload(data, { authority, payer });
-        const create = paid.create.instructions.find((ix) => ix.programAddress === SYSTEM)!;
-        expect(create.accounts!.map((a) => [a.address, a.role])).to.deep.equal([[payer, 3], [paid.address, 1], [authority, 2]]);
+        // A separate payer funds the account; the authority signs for its address.
+        const [fund, allocate] = paid.create.instructions.filter((ix) => ix.programAddress === SYSTEM);
+        expect([fund, allocate].map((ix) => ix!.accounts!.map((a) => [a.address, a.role]))).to.deep.equal([[[payer, 3], [paid.address, 1]], [[paid.address, 1], [authority, 2]]]);
         await expect(planUpload(new Uint8Array(10 * 1024 * 1024), { authority })).rejects.toThrow(RangeError);
     });
 
@@ -148,6 +151,7 @@ describe("nanobuffer SDK", () => {
             if (drop(m)) throw new Error("dropped");
             for (const ix of m.instructions) {
                 if (ix.programAddress === SYSTEM) {
+                    if (ix.data![0] !== 9) continue; // AllocateWithSeed is what gives the account its size
                     if (account) throw new Error("already in use");
                     account = new Uint8Array(Number(new DataView(ix.data!.buffer, ix.data!.byteOffset).getBigUint64(ix.data!.length - 40, true)));
                 } else if (ix.programAddress === program) {
@@ -166,7 +170,9 @@ describe("nanobuffer SDK", () => {
         for (const [owner, program] of variants) {
             const plan = await planUpload(data, { seed: "t", authority, program });
             let dropping = 0.2;
-            const net = chain(plan, owner, (m) => !net.isCreate(m) && Math.random() < dropping);
+            // Every write is dropped the first time it is sent.
+            const seen = new Set<UploadTransaction>();
+            const net = chain(plan, owner, (m) => !net.isCreate(m) && dropping > 0 && !seen.has(m) && !!seen.add(m));
             const progress: number[] = [];
             const address = (await publish(net, "t", data, { authority, program, onProgress: (p) => progress.push(p.written / p.total) })).address;
             expect(address).to.equal(plan.address);
