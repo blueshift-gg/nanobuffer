@@ -113,7 +113,7 @@ export interface SigmaBufferDeployment {
     /** Your sigmabuffer. Pass it as `program` to `upload`. */
     programAddress: Address;
     programDataAddress: Address;
-    /** One transaction: it fits a legacy one, and `deployer` is its only signer. */
+    /** One transaction: it fits 1232 bytes, and `deployer` is its only signer. */
     instructions: Instruction[];
 }
 

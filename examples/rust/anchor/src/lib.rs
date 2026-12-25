@@ -1,4 +1,4 @@
-//! Accepts a buffer of the signer whose data has the sha256 given.
+//! Accepts a buffer whose data has the sha256 given.
 use anchor_lang::prelude::*;
 
 declare_id!("Examp1e111111111111111111111111111111111111");
@@ -10,8 +10,7 @@ pub mod verifier {
     pub fn verify(ctx: Context<Verify>, expected: [u8; 32]) -> Result<()> {
         let buffer = &ctx.accounts.buffer;
         let bytes = buffer.try_borrow_data()?;
-        let (authority, proof) = nanobuffer::parse(buffer.owner, &bytes)?;
-        require_keys_eq!(authority, ctx.accounts.signer.key());
+        let (_authority, proof) = nanobuffer::parse(buffer.owner, &bytes)?;
 
         require!(solana_sha256_hasher::hash(proof).to_bytes() == expected, ErrorCode::ConstraintRaw);
         Ok(())
@@ -20,7 +19,6 @@ pub mod verifier {
 
 #[derive(Accounts)]
 pub struct Verify<'info> {
-    /// CHECK: nanobuffer::parse checks the owner; the authority is compared with the signer.
+    /// CHECK: nanobuffer::parse checks the owner; the program verifies the bytes.
     pub buffer: UncheckedAccount<'info>,
-    pub signer: Signer<'info>,
 }

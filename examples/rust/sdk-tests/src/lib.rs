@@ -6,7 +6,7 @@
 //!   3 sigma write [offset u32][bytes]   4 sigma close
 //!   6 nano assign (new authority: account 3)
 //!   8 nano parse: authority is account 1, data == [expected]
-//!   9 sigma read: data == [expected]   10 read_any: data == [expected]
+//!   9 sigma read: data == [expected]   10 read: data == [expected]
 //!   11 read by account 1: data == [expected]
 //!   12 read_frozen under this program's PDA (account 1): data == [expected]
 //!   14 argument from [buffer, account 1]: data == [expected]
@@ -67,10 +67,8 @@ pub fn process(_program_id: &Address, accounts: &mut [AccountView], data: &[u8])
             expect(data, rest).and(expect(key.as_ref(), authority.address().as_ref()))
         }
         9 => expect(&sigma::read(buffer, program)?, rest),
-        10 => expect(&nanobuffer::read_any(buffer)?, rest),
-        11 => {
-            let signer = authority;
-            let proof = nanobuffer::read(buffer, signer)?;
+        10 => {
+            let proof = nanobuffer::read(buffer)?;
             expect(&proof, rest)
         }
         12 => {
@@ -85,7 +83,7 @@ pub fn process(_program_id: &Address, accounts: &mut [AccountView], data: &[u8])
             Assign { buffer, authority: holder, new_authority: uploader }.invoke_signed(&[Signer::from(&seeds)])
         }
         14 => {
-            let proof = nanobuffer::argument(&[], &accounts[..2])?;
+            let proof = nanobuffer::argument(&[], &accounts[..1])?;
             expect(&proof, rest)
         }
         _ => Err(ProgramError::InvalidInstructionData),

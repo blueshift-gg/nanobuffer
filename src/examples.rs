@@ -54,12 +54,12 @@ fn account(m: &Mollusk, owner: Pubkey, data: &[u8]) -> Account {
     }
 }
 
-/// Call the example with `data`, and with the buffer and `ME` (signing or not) if there is one.
-fn call_with(m: &Mollusk, buffer: Option<Account>, signs: bool, data: &[u8]) -> InstructionResult {
-    let accounts = buffer.map_or(vec![], |b| vec![(BUFFER, b), (ME, Account::default())]);
+/// Call the example with `data`, and with the buffer if there is one.
+fn call_with(m: &Mollusk, buffer: Option<Account>, data: &[u8]) -> InstructionResult {
+    let accounts = buffer.map_or(vec![], |b| vec![(BUFFER, b)]);
     let metas = accounts
         .iter()
-        .map(|(key, _)| AccountMeta::new_readonly(*key, signs && *key == ME))
+        .map(|(key, _)| AccountMeta::new_readonly(*key, false))
         .collect();
     let ix = Instruction {
         program_id: EXAMPLE,
@@ -88,10 +88,10 @@ fn example_accepts_an_argument_inline_or_in_a_buffer() {
     let hash = solana_sha256_hasher::hash(&proof).to_bytes();
     let buffer = account(&m, NANOBUFFER, &[ME.as_ref(), &proof].concat());
 
-    // The same handler: the bytes inline, or in a buffer its authority signs for.
-    let inline = call_with(&m, None, false, &[&hash[..], &proof].concat());
+    // The same handler: the bytes inline, or in a buffer.
+    let inline = call_with(&m, None, &[&hash[..], &proof].concat());
     assert!(inline.program_result.is_ok(), "{:?}", inline.raw_result);
-    let buffered = call_with(&m, Some(buffer.clone()), true, &hash);
+    let buffered = call_with(&m, Some(buffer.clone()), &hash);
     assert!(buffered.program_result.is_ok(), "{:?}", buffered.raw_result);
     println!(
         "CU for 5000 bytes: inline {}, buffer {}",
@@ -99,18 +99,12 @@ fn example_accepts_an_argument_inline_or_in_a_buffer() {
     );
     // An empty argument is an argument.
     let empty = solana_sha256_hasher::hash(&[]).to_bytes();
-    assert!(call_with(&m, None, false, &empty).program_result.is_ok());
+    assert!(call_with(&m, None, &empty).program_result.is_ok());
 
-    assert!(
-        err(&call_with(&m, Some(buffer.clone()), false, &hash))
-            .contains("MissingRequiredSignature"),
-        "a buffer whose authority didn't sign"
-    );
     assert!(
         err(&call_with(
             &m,
             Some(buffer.clone()),
-            true,
             &[&hash[..], b"x"].concat()
         ))
         .contains("InvalidArgument"),
@@ -119,23 +113,18 @@ fn example_accepts_an_argument_inline_or_in_a_buffer() {
     let mut tampered = buffer.clone();
     tampered.data[32 + 4999] ^= 1;
     assert!(
-        err(&call_with(&m, Some(tampered), true, &hash)).contains("InvalidInstructionData"),
+        err(&call_with(&m, Some(tampered), &hash)).contains("InvalidInstructionData"),
         "one bit off"
     );
     let mut foreign = buffer;
     foreign.owner = Pubkey::new_unique();
     assert!(
-        err(&call_with(&m, Some(foreign), true, &hash)).contains("IllegalOwner"),
+        err(&call_with(&m, Some(foreign), &hash)).contains("IllegalOwner"),
         "not owned by nanobuffer"
     );
     assert!(
-        err(&call_with(
-            &m,
-            Some(account(&m, NANOBUFFER, b"gm")),
-            true,
-            &hash
-        ))
-        .contains("InvalidAccountData"),
+        err(&call_with(&m, Some(account(&m, NANOBUFFER, b"gm")), &hash))
+            .contains("InvalidAccountData"),
         "too short to be a buffer"
     );
 }
@@ -338,22 +327,22 @@ fn sdk_sigmabuffer_cpi_writes_and_closes() {
     assert_eq!(cpi.get(&ME).lamports, before + rent);
 }
 
-/// A buffer the attacker filled through the real program, then assigned to `ME`.
+/// A buffer a stranger filled through the real program, then assigned to `ME`.
 fn assigned_to_me() -> Account {
     let m = Mollusk::new(&NANOBUFFER, "deploy/nanobuffer");
-    let attacker = Pubkey::new_unique();
+    let stranger = Pubkey::new_unique();
     let wallet = Account {
         lamports: 1_000_000_000,
         ..Account::default()
     };
     let metas = vec![
         AccountMeta::new(BUFFER, false),
-        AccountMeta::new(attacker, true),
+        AccountMeta::new(stranger, true),
         AccountMeta::new_readonly(ME, false),
     ];
     let mut accounts = vec![
         (BUFFER, account(&m, NANOBUFFER, &[0; 32 + 2])),
-        (attacker, wallet),
+        (stranger, wallet),
         (ME, Account::default()),
     ];
     // Write "gm" at offset 0 (tag 32), claiming the buffer; then Assign to ME, who signs nothing.
@@ -373,22 +362,18 @@ fn assigned_to_me() -> Account {
 }
 
 #[test]
-fn a_buffer_assigned_to_you_is_not_your_data() {
-    let forged = assigned_to_me();
-    assert_eq!(forged.data, [ME.as_ref(), b"gm"].concat());
-    let mut cpi = Cpi::new(NANOBUFFER, forged);
+fn the_authority_says_who_can_change_a_buffer_not_who_wrote_it() {
+    let given = assigned_to_me();
+    assert_eq!(given.data, [ME.as_ref(), b"gm"].concat());
+    let mut cpi = Cpi::new(NANOBUFFER, given);
     let op = |op: u8| [&[op][..], b"gm"].concat();
-    // The authority check alone accepts bytes ME never wrote or signed for...
-    assert!(cpi.run_as(ME, false, &op(8)).program_result.is_ok());
-    assert!(cpi.run_as(ME, false, &op(12)).program_result.is_ok());
-    // ...so read also wants ME's signature, which is ME choosing this buffer.
-    assert!(err(&cpi.run_as(ME, false, &op(11))).contains("MissingRequiredSignature"));
-    let (read, argument) = (cpi.run_as(ME, true, &op(11)), cpi.run_as(ME, true, &op(14)));
-    assert!(read.program_result.is_ok() && argument.program_result.is_ok());
-    println!(
-        "CU: read {}, argument {}",
-        read.compute_units_consumed, argument.compute_units_consumed
-    );
+    // By design: ME never wrote or signed for these bytes, and every read returns them.
+    // parse reports ME as the authority, which is true: ME can now change or close the buffer.
+    for read in [8, 10, 12, 14] {
+        let r = cpi.run_as(ME, false, &op(read));
+        assert!(r.program_result.is_ok(), "op {read}: {:?}", r.raw_result);
+        println!("CU op {read}: {}", r.compute_units_consumed);
+    }
 }
 
 #[test]

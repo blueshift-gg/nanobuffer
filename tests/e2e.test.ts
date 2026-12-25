@@ -37,7 +37,7 @@ async function accountData(account: Address): Promise<Uint8Array | null> {
 async function web3Send(m: Pick<UploadTransaction, "instructions" | "version"> & { config?: object }) {
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
     const message = new TransactionMessage({ payerKey: new PublicKey(signer.address), instructions: [...m.instructions], recentBlockhash: blockhash, transactionConfig: m.config });
-    const tx = new VersionedTransaction(m.version === "legacy" ? message.compileToLegacyMessage() : m.version === 0 ? message.compileToV0Message() : message.compileToV1Message());
+    const tx = new VersionedTransaction(m.version === 0 ? message.compileToV0Message() : message.compileToV1Message());
     await tx.sign([signer], { lastValidBlockHeight: BigInt(lastValidBlockHeight) });
     const signature = await connection.sendRawTransaction(tx.serialize());
     const { value } = await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
@@ -46,7 +46,7 @@ async function web3Send(m: Pick<UploadTransaction, "instructions" | "version"> &
 }
 
 for (const [name, program] of [["nanobuffer", undefined], ["sigmabuffer", SIGMA_PROGRAM]] as const)
-    describe.each([1, 0, "legacy"] as const)(`e2e (${name}, version %s)`, (version) => {
+    describe.each([1, 0] as const)(`e2e (${name}, version %s)`, (version) => {
         it("uploads with a Kit client, consumes exactly the compute it asked for, and closes with web3.js", async () => {
             const data = new Uint8Array(randomBytes(100_000));
             const options = { program, version, computeUnitPrice: 1_000n };
@@ -280,8 +280,8 @@ describe("e2e: an argument of any size", () => {
     });
 
     it("switches to a buffer at the size where the transaction is full", async () => {
-        const largestInline: Record<string, number> = {};
-        for (const version of ["legacy", 0, 1] as const) {
+        const largestInline: Record<number, number> = {};
+        for (const version of [0, 1] as const) {
             let [lo, hi] = [0, 4096];
             while (lo < hi) {
                 const n = (lo + hi + 1) >> 1;
@@ -291,7 +291,7 @@ describe("e2e: an argument of any size", () => {
             largestInline[version] = lo;
         }
         // For the example's instruction: one program, a 32-byte hash, one signer, explicit limits.
-        expect(largestInline).toEqual({ legacy: 982, 0: 980, 1: 3882 });
+        expect(largestInline).toEqual({ 0: 980, 1: 3882 });
     });
 });
 
@@ -402,7 +402,7 @@ describe.each([
         // The writer never signs the deploy: it can be a key that lives elsewhere.
         const writer = separateWriter ? await generateKeyPairSigner() : signer;
         const deployment = await getSigmaBufferDeployment({ authority: writer.address, deployer: signer, immutable, upgradeAuthority: handOver ? writer.address : undefined });
-        await web3Send({ instructions: deployment.instructions, version: "legacy" });
+        await web3Send({ instructions: deployment.instructions, version: 0 });
         const { value: info } = await client.rpc.getAccountInfo(deployment.programAddress, { encoding: "base64", commitment: "confirmed" }).send();
         expect(info?.executable).toBe(true);
         // ProgramData: byte 12 says whether an upgrade authority remains, 13..45 is it, then the program.

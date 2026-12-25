@@ -16,10 +16,10 @@ await sendWithArgument(client, proof, (argument) => [
 let proof = nanobuffer::argument(inline, accounts)?;
 ```
 
-**Data you publish for programs to read.** One account at a fixed address that only you can write. The first call creates it; later calls send only the chunks that changed.
+**Data you publish for programs to read.** One account at a fixed address that only you can write: `program` is your own copy of sigmabuffer, with your key compiled in. The first call creates the account; later calls send only the chunks that changed.
 
 ```ts
-const buffer = await publish(client, "table", table);
+const buffer = await publish(client, "table", table, { program });
 ```
 
 ```rust
@@ -45,23 +45,22 @@ cargo add nanobuffer                         # your program
 |---|---|---|
 | Deployed at | `Buffer3k6hFxooeC7KURTBGgbqxdMaFZfDtuiSpfmk1f` | wherever you deploy your copy |
 | Who can write an account | its authority, stored in its first 32 bytes | the one key compiled into your copy |
-| The authority can change | yes: Assign hands the account to any key, which needn't sign | never |
+| The authority can change | yes: Assign hands the account to any key | never |
 | In the TypeScript calls | the default | pass `program` |
 
-On nanobuffer, an account whose authority is your key is not proof that you wrote it: anyone can fill a buffer and assign it to you. The reads below are named for that.
+On nanobuffer the authority is who can change or close an account now, like a loader buffer's. It doesn't say who wrote the bytes: anyone can fill a buffer and assign it to any key. When a program must know who published the data, that is sigmabuffer. The reads below are named for what they show.
 
 ## In your program
 
-`argument` takes the rest of your instruction data and the accounts after your own. With no accounts, the argument is the inline bytes (which may be empty). With exactly `[buffer, authority]` and nothing inline, it is the buffer's data, and the authority must have signed. Any other shape is `InvalidArgument`, so nobody can supply both. [`examples/rust/nanobuffer`](examples/rust/nanobuffer/src/lib.rs) is a whole program built on it.
+`argument` takes the rest of your instruction data and the accounts after your own. With no accounts, the argument is the inline bytes (which may be empty). With exactly `[buffer]` and nothing inline, it is the buffer's data. Any other shape is `InvalidArgument`, so nobody can supply both. [`examples/rust/nanobuffer`](examples/rust/nanobuffer/src/lib.rs) is a whole program built on it.
 
 When a buffer is not an argument, pick the read by why your program trusts the bytes:
 
 | Your program trusts the bytes because | Read with |
 |---|---|
-| their authority signs this transaction | `nanobuffer::read(buffer, signer)` |
-| it verifies them itself, in this instruction (a proof, a hash it knows) | `nanobuffer::read_any(buffer)` |
+| it verifies them itself, in this instruction (a proof, a hash it knows) | `nanobuffer::read(buffer)` |
 | it verifies them over several transactions, and they must not change in between | `nanobuffer::read_frozen(buffer, holder)` |
-| of who published them, a key that doesn't sign (a keeper, a backend) | `nanobuffer::sigma::read(buffer, &MY_SIGMABUFFER)` |
+| of who published them (a keeper, a backend) | `nanobuffer::sigma::read(buffer, &MY_SIGMABUFFER)` |
 
 Each returns the data without copying it, and fails with `IllegalOwner` if the account belongs to another program.
 
@@ -78,12 +77,11 @@ let seeds = [Seed::from(b"hold".as_slice()), Seed::from(bump)];
 Assign { buffer, authority: holder, new_authority: uploader }.invoke_signed(&[Signer::from(&seeds)])
 ```
 
-**Anchor**, or any program without pinocchio's `AccountView`: `parse` takes the owner and the bytes, and returns the authority and the data. Compare the authority with a signer. There is no one-line `argument` for Anchor yet.
+**Anchor**, or any program without pinocchio's `AccountView`: `parse` takes the owner and the bytes, and returns the authority and the data. There is no one-line `argument` for Anchor yet.
 
 ```rust
 let bytes = buffer.try_borrow_data()?;
-let (authority, proof) = nanobuffer::parse(buffer.owner, &bytes)?;
-require_keys_eq!(authority, ctx.accounts.signer.key());
+let (_authority, proof) = nanobuffer::parse(buffer.owner, &bytes)?;
 ```
 
 **Writing from a program.** `Write`, `Close` and `Assign` call nanobuffer by CPI, and `sigma::Write` and `sigma::Close` your own deployment; each has `invoke()` and `invoke_signed(&[Signer])`. A write copies its bytes next to their offset on the stack, 1,024 at a time, one CPI per chunk.
@@ -119,9 +117,9 @@ There are three layers, and each is the one above with a step handed to you:
 
 ### sendWithArgument
 
-`sendWithArgument(client, data, options?, build)` calls `build(argument)` for your instructions, and resolves to whatever your client's `sendTransaction` resolves to. Append `argument.data` to your instruction's data and `argument.accounts` to its accounts, as above. For the example's instruction the argument travels inline up to 982 bytes (legacy), 980 (version 0) or 3,882 (version 1).
+`sendWithArgument(client, data, options?, build)` calls `build(argument)` for your instructions, and resolves to whatever your client's `sendTransaction` resolves to. Append `argument.data` to your instruction's data and `argument.accounts` to its accounts, as above. For the example's instruction the argument travels inline up to 980 bytes (version 0) or 3,882 (version 1). In our test program `argument` costs 192 compute units against 178 for `read`.
 
-Everything that can be checked is checked before anything is spent: the final transaction is built first and must fit, the program must be on the cluster, and a payer that cannot cover the deposit and fees is told how much is missing.
+Everything that can be checked is checked before anything is spent: the final transaction is built first and must fit. With a Kit client, the program must also be on the cluster, and a payer that cannot cover the deposit and fees is told how much is missing; a `Transport` has no way to ask.
 
 After that, the only recovery you need is to run the same call again. The call is one loop: read the account, send what is still needed, read again. So a first run, a retry and a resume after a crash are the same thing. The buffer's address comes from the authority and the data's sha256, so a rerun finds the buffer and uploads only what is missing. If your data differs from run to run (a randomised proof), pass `seed` to name the buffer: a rerun then replaces what it holds.
 
@@ -137,7 +135,7 @@ If your own instructions fail, the buffer is closed, the deposit comes back, and
 `error.address` is the buffer. A transaction that closes a buffer can land only once, so rerunning a call that failed cannot run your instructions twice. If only the reply was lost and the buffer is gone, the call resolves to `undefined` instead of failing. Two limits:
 
 - A call that resolved is done. Calling again with the same data is a new upload and a new transaction, and your instructions run again.
-- An inline argument has no such guard: it is an ordinary transaction, and whether a retry is safe is up to your program.
+- An inline argument has no such guard: it is an ordinary transaction. Run the call twice and it sends twice; whether that is safe is up to your program.
 
 Don't run two calls for the same buffer at once: each resends what the other is writing, and with a named buffer a late write from one can overwrite the other's data.
 
@@ -171,7 +169,7 @@ await client.sendTransaction([getWriteInstruction({ ...buffer, offset: 0, bytes:
 
 ### Getting deposits back
 
-An account holds its deposit until its authority closes it. A process killed mid-upload cannot clean up, and the chain doesn't record why an account exists: an unfinished upload and a published table look the same. So `findBuffers` lists them, with each account's address, size (on nanobuffer, your data plus the 32-byte authority) and deposit, and you choose what `closeBuffers` closes:
+An account holds its deposit until its authority closes it. A process killed mid-upload cannot clean up, and the chain doesn't record why an account exists: an unfinished upload and a published table look the same. So `findBuffers` lists them, with each account's address, size (on nanobuffer, your data plus the 32-byte authority) and deposit, and you choose what `closeBuffers` closes. It resolves to the sum of the deposits you passed:
 
 ```ts
 const open = await findBuffers(client.rpc, { authority: client.payer.address });
@@ -193,7 +191,7 @@ const refunded = await closeBuffers(client, open);
 
 Also `authority` and `payer` (default: the client's payer) and `program` (your sigmabuffer). `version` defaults to `1`: about four times fewer transactions. `onProgress` also reports `missing`, the chunks not yet in place.
 
-Every upload transaction asks for exactly the compute units it uses. The create carries the first write, because a nanobuffer account created without one could be claimed by anyone, and it is built so that lamports someone sent to the address beforehand cannot block it.
+Every upload transaction asks for exactly the compute units it uses. The create carries the first write, because a nanobuffer account created without one could be claimed by anyone. It is a transfer, an allocate and an assign with seed, which also work on an address that already holds lamports.
 
 ### Wallets
 
@@ -287,7 +285,7 @@ There is no Initialize. A freshly created buffer is all zeroes, and nobody can s
 
 Making Write's tag the absolute offset folds the offset and the bound that protects the authority into one load and one compare, and putting it last lets the copy read straight from the start of the instruction data.
 
-Instruction data can be any length (legacy 1232-byte transactions, 4096-byte txv1 and beyond).
+Instruction data can be any length (1232-byte transactions, 4096-byte version 1 ones and beyond).
 
 ##### Errors
 
@@ -337,13 +335,13 @@ Data shorter than the 4-byte offset carries no Write, so it closes. There is one
 
 ## Development
 
-Needs Node, Yarn, Rust, the Solana CLI and [sbpf](https://github.com/blueshift-gg/sbpf) 0.3.1.
+Needs Node, Yarn, Rust (tested with 1.98.1), the Solana CLI with `cargo-build-sbf`, and [sbpf](https://github.com/blueshift-gg/sbpf) 0.3.1 exactly (`cargo install --locked sbpf --version 0.3.1`); with another version, or none on `PATH`, the sigmabuffer tests failed for us.
 
 ```bash
 yarn install
 sbpf build && cargo test --release     # both programs on Mollusk, the fuzzer, the Rust crate and examples
-yarn test                              # the SDK: transaction sizes for legacy, v0 and v1; the embedded sigmabuffer
-SIGNER=key.json yarn validator         # a local validator with both programs and the example verifier
+yarn test                              # the SDK: transaction sizes for versions 0 and 1; the embedded sigmabuffer
+SIGNER=key.json yarn validator         # a local validator with both programs and the example verifier; it funds SIGNER
 SIGNER=key.json yarn test:e2e          # in another terminal: everything above, against it
 node scripts/check-docs.mjs            # every code sample in the docs is a line of a compiled example
 ```

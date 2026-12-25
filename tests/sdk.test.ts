@@ -12,7 +12,6 @@ import {
     setTransactionMessageLifetimeUsingBlockhash,
     type Address,
     type Blockhash,
-    type TransactionVersion,
 } from "@solana/kit";
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { NANOBUFFER_PROGRAM_ADDRESS, UploadError, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, publish, type UploadPlan, type UploadTransaction } from "../sdk/ts/index";
@@ -21,7 +20,7 @@ import { SIGMABUFFER_DEPOSIT, getSigmaBufferAuthority, getSigmaBufferDeployment,
 const randomAddress = (): Address => getAddressDecoder().decode(randomBytes(32));
 const blockhash = randomAddress() as unknown as Blockhash;
 const SYSTEM = "11111111111111111111111111111111";
-const LIMIT = { legacy: 1232, 0: 1232, 1: 4096 } as const;
+const LIMIT = { 0: 1232, 1: 4096 } as const;
 
 /** Signed size as Kit compiles it. */
 const kitSize = (m: UploadTransaction) => getTransactionSize(compileTransaction(setTransactionMessageLifetimeUsingBlockhash({ blockhash, lastValidBlockHeight: 0n }, m) as any));
@@ -29,7 +28,7 @@ const kitSize = (m: UploadTransaction) => getTransactionSize(compileTransaction(
 /** Signed size as web3.js v3 compiles it, from the same instructions. */
 function web3Size(m: UploadTransaction): number {
     const message = new TransactionMessage({ payerKey: new PublicKey(m.feePayer.address), instructions: [...m.instructions], recentBlockhash: blockhash, transactionConfig: (m as any).config });
-    const compiled = m.version === "legacy" ? message.compileToLegacyMessage() : m.version === 0 ? message.compileToV0Message() : message.compileToV1Message();
+    const compiled = m.version === 0 ? message.compileToV0Message() : message.compileToV1Message();
     return new VersionedTransaction(compiled).serialize().length;
 }
 
@@ -70,7 +69,7 @@ describe("nanobuffer SDK", () => {
     });
 
     for (const program of [undefined, sigma])
-        for (const [version, computeUnitPrice] of [["legacy", undefined], [0, 5_000n], [1, undefined], [1, 5_000n]] as [TransactionVersion, bigint | undefined][]) {
+        for (const [version, computeUnitPrice] of [[0, undefined], [0, 5_000n], [1, undefined], [1, 5_000n]] as [0 | 1, bigint | undefined][]) {
             it(`${program ? "sigmabuffer" : "nanobuffer"}: fills ${version} transactions (price ${computeUnitPrice ?? "none"}) to the byte, as Kit and web3.js v3 serialize them`, async () => {
                 const data = new Uint8Array(randomBytes(30_000));
                 const plan = await planUpload(data, { authority, program, version, computeUnitPrice });
@@ -245,11 +244,11 @@ describe("nanobuffer SDK", () => {
         expect(peak).to.equal(3);
     });
 
-    it("txv1 needs ~4x fewer transactions than legacy", async () => {
+    it("version 1 needs about 4x fewer transactions than version 0", async () => {
         const data = new Uint8Array(1_000_000);
-        const legacy = (await planUpload(data, { authority, version: "legacy" })).writes.length;
+        const v0 = (await planUpload(data, { authority, version: 0 })).writes.length;
         const v1 = (await planUpload(data, { authority })).writes.length;
-        expect(legacy / v1).to.be.greaterThan(3.5);
+        expect(v0 / v1).to.be.greaterThan(3.5);
     });
 
     it("finds the missing chunks", async () => {
@@ -305,7 +304,7 @@ describe("nanobuffer SDK", () => {
         expect(getSigmaBufferAuthority(programData(readFileSync("deploy/nanobuffer.so")))).to.equal(null);
     });
 
-    it("plans a sigmabuffer deployment as one legacy transaction only the deployer signs", async () => {
+    it("plans a sigmabuffer deployment as one version 0 transaction only the deployer signs", async () => {
         const deployer = await generateKeyPairSigner();
         const writer = randomAddress();
         const heir = randomAddress();
@@ -321,7 +320,7 @@ describe("nanobuffer SDK", () => {
             const d = await getSigmaBufferDeployment({ ...input, deployer });
             expect(d.instructions.length).to.equal(6 + extra);
             const message = new TransactionMessage({ payerKey: new PublicKey(deployer.address), instructions: d.instructions, recentBlockhash: blockhash });
-            expect(new VersionedTransaction(message.compileToLegacyMessage()).serialize().length).to.be.at.most(1232);
+            expect(new VersionedTransaction(message.compileToV0Message()).serialize().length).to.be.at.most(1232);
             const signers = new Set(d.instructions.flatMap((ix) => (ix.accounts ?? []).filter((a) => a.role >= 2).map((a) => a.address)));
             expect([...signers]).to.deep.equal([deployer.address]);
             const creates = d.instructions.filter((ix) => ix.programAddress === SYSTEM);

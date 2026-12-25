@@ -19,7 +19,8 @@ console.log("program", program);
 // A program can be called from the slot after its deploy.
 await new Promise((resolve) => setTimeout(resolve, 1000));
 
-const buffer = await publish(client, "table", readFileSync(process.argv[2]!), { program });
+const table = readFileSync(process.argv[2]!);
+const buffer = await publish(client, "table", table, { program });
 console.log("published at", buffer.address);
 
 await client.sendTransaction([getCloseInstruction(buffer)]);

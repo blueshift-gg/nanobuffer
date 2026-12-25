@@ -12,20 +12,16 @@
 //! let table = nanobuffer::sigma::read(buffer, &MY_SIGMABUFFER)?;
 //! ```
 //!
-//! A buffer is `[authority: 32][data]`. Anyone can create one, fill it, and
-//! assign it to any key without that key's signature, so the authority says
-//! who can change the buffer now, never who wrote it. That is why [`read`],
-//! and [`argument`] through it, want the authority's signature, as
-//! instruction data has its signers'. The reads, by why your program trusts
-//! the bytes:
+//! A buffer is `[authority: 32][data]`. The authority is who can change or
+//! close the buffer now. It doesn't say who wrote the bytes: anyone can fill
+//! a buffer and assign it to any key. So the reads are named for what they
+//! do show:
 //!
 //! | Your program trusts the bytes because | Read with |
 //! |---|---|
-//! | they are an argument: inline, or in a buffer whose authority signs | [`argument`] |
-//! | their authority signs this transaction | [`read`] |
-//! | it verifies them itself, in this instruction (a proof, a hash it knows) | [`read_any`] |
+//! | it verifies them itself, in this instruction (a proof, a hash it knows) | [`argument`], or [`read`] for a buffer alone |
 //! | it verifies them over several transactions, and they must not change in between | [`read_frozen`], after the uploader assigned the buffer to your program's PDA |
-//! | of who published them, a key that doesn't sign (a keeper, a backend) | [`sigma::read`], on your own deployment |
+//! | of who published them (a keeper, a backend) | [`sigma::read`], on your own deployment |
 //!
 //! [`Write`], [`Close`] and [`Assign`] call nanobuffer by CPI, so the
 //! transaction must include the nanobuffer program.
@@ -50,8 +46,7 @@ const HEADER: usize = 32;
 /// `parse(buffer.owner, &buffer.try_borrow_data()?)`).
 ///
 /// This checks nothing about the authority: compare it yourself, as
-/// [`read_frozen`] or [`read`] do, unless your program verifies the
-/// data itself.
+/// [`read_frozen`] does, if the bytes must not change between transactions.
 ///
 /// Errors: [`IllegalOwner`](ProgramError::IllegalOwner) if nanobuffer doesn't
 /// own the account, [`InvalidAccountData`](ProgramError::InvalidAccountData)
@@ -78,7 +73,7 @@ pub fn parse<'a>(
 ///
 /// Errors: those of [`parse`]; a borrow error if the buffer is mutably
 /// borrowed.
-pub fn read_any(buffer: &AccountView) -> Result<Ref<'_, [u8]>, ProgramError> {
+pub fn read(buffer: &AccountView) -> Result<Ref<'_, [u8]>, ProgramError> {
     borrow(buffer, |_| Ok(()))
 }
 
@@ -92,7 +87,7 @@ pub fn read_any(buffer: &AccountView) -> Result<Ref<'_, [u8]>, ProgramError> {
 /// and when done hand the buffer back with [`Assign`] so the uploader can
 /// close it for the deposit.
 ///
-/// Errors: those of [`read_any`];
+/// Errors: those of [`read`];
 /// [`InvalidAccountData`](ProgramError::InvalidAccountData) if `holder` is
 /// not the buffer's authority.
 pub fn read_frozen<'a>(
@@ -108,31 +103,11 @@ pub fn read_frozen<'a>(
     })
 }
 
-/// Borrows the data of a buffer whose authority signed this transaction:
-/// an argument too big for the instruction data, with the same trust.
-///
-/// Without the signature the authority would prove nothing: anyone can fill
-/// a buffer and assign it to a key they don't hold. For a writer that
-/// doesn't sign, use [`sigma::read`].
-///
-/// Errors: those of [`read_frozen`];
-/// [`MissingRequiredSignature`](ProgramError::MissingRequiredSignature) if
-/// `authority` didn't sign.
-pub fn read<'a>(
-    buffer: &'a AccountView,
-    authority: &AccountView,
-) -> Result<Ref<'a, [u8]>, ProgramError> {
-    if !authority.is_signer() {
-        return Err(ProgramError::MissingRequiredSignature);
-    }
-    read_frozen(buffer, authority.address())
-}
-
 /// An argument of any size, however it reached the program. Derefs to its bytes.
 pub enum Argument<'a> {
     /// It fit the transaction: the bytes are in the instruction data.
     Inline(&'a [u8]),
-    /// It didn't: the bytes are in a buffer whose authority signed.
+    /// It didn't: the bytes are in a buffer.
     Buffer(Ref<'a, [u8]>),
 }
 
@@ -150,9 +125,8 @@ impl core::ops::Deref for Argument<'_> {
 /// of your instruction data, `accounts` the accounts after your own.
 ///
 /// With no accounts, the argument is `inline`, which may be empty. With
-/// exactly `[buffer, authority]` and nothing inline, it is the buffer's
-/// data, read as [`read`] does. Either way the bytes come from this
-/// transaction's signers.
+/// exactly `[buffer]` and nothing inline, it is the buffer's data, read as
+/// [`read`] does: bytes for your program to verify, whoever wrote them.
 ///
 /// Errors: [`InvalidArgument`](ProgramError::InvalidArgument) for any other
 /// shape, so nobody can supply both; otherwise those of [`read`].
@@ -162,7 +136,7 @@ pub fn argument<'a>(
 ) -> Result<Argument<'a>, ProgramError> {
     match accounts {
         [] => Ok(Argument::Inline(inline)),
-        [buffer, authority] if inline.is_empty() => read(buffer, authority).map(Argument::Buffer),
+        [buffer] if inline.is_empty() => read(buffer).map(Argument::Buffer),
         _ => Err(ProgramError::InvalidArgument),
     }
 }

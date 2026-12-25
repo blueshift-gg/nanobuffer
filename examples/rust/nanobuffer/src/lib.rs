@@ -2,7 +2,7 @@
 //! instruction data: the shape of a program that verifies a proof.
 //!
 //! Instruction data: `[sha256: 32][argument, if it fits]`.
-//! Accounts: none, or `[buffer, its authority (signer)]` when it doesn't.
+//! Accounts: none, or `[buffer]` when it doesn't.
 #![no_std]
 use pinocchio::{
     entrypoint, error::ProgramError, nostd_panic_handler, AccountView, Address, ProgramResult,

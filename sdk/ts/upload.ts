@@ -41,7 +41,6 @@ import {
     type TransactionMessage,
     type TransactionMessageWithFeePayer,
     type TransactionSigner,
-    type TransactionVersion,
 } from "@solana/kit";
 import { createBufferAccount, getCloseInstruction, getWriteInstruction, headerSize, meta, NANOBUFFER_PROGRAM_ADDRESS, rentExemption, toAddress, type BufferAccounts } from "./program";
 
@@ -63,8 +62,8 @@ export interface PlanOptions {
      * rerun then replaces what the buffer holds instead of leaving it behind.
      */
     seed?: string;
-    /** `1` (default) for 4096-byte transactions; `0` or `"legacy"` for 1232-byte ones. */
-    version?: TransactionVersion;
+    /** `1` (default) for 4096-byte transactions; `0` for 1232-byte ones. */
+    version?: 0 | 1;
     /** Priority fee in micro-lamports per compute unit. Default: none. */
     computeUnitPrice?: bigint;
 }
@@ -378,7 +377,7 @@ async function execute(client: KitClient | Transport, plan: UploadPlan, options:
 export interface Argument {
     /** The bytes, when they fit the transaction; empty when they are in a buffer. */
     data: Uint8Array;
-    /** Empty, or the buffer and its authority, which signs. */
+    /** Empty, or the buffer, read-only. */
     accounts: (AccountMeta | AccountSignerMeta)[];
 }
 type Build = (argument: Argument) => Instruction[] | Promise<Instruction[]>;
@@ -414,7 +413,7 @@ export async function planSend(data: Uint8Array, options: PlanOptions, build: Bu
     }
     const upload = await planUpload(data, options);
     const buffer = { address: upload.address, authority, program: options.program ?? NANOBUFFER_PROGRAM_ADDRESS };
-    const accounts = [meta(buffer.address, AccountRole.READONLY), meta(authority, AccountRole.READONLY_SIGNER)];
+    const accounts = [meta(buffer.address, AccountRole.READONLY)];
     const transaction = message([...(await build({ data: new Uint8Array(), accounts })), getCloseInstruction(buffer)]);
     if (getTransactionMessageSize(transaction) > getTransactionMessageSizeLimit(transaction)) throw new RangeError("your instructions don't fit one transaction, even with the argument in a buffer");
     return { upload, transaction };
@@ -504,8 +503,8 @@ export async function findBuffers(rpc: Rpc<GetProgramAccountsApi>, input: { auth
 }
 
 /**
- * Closes the buffers you pass, ten per transaction, and resolves to the
- * lamports that came back to the authority. With `findBuffers`, this is how
+ * Closes the buffers you pass, ten per transaction, and resolves to the sum
+ * of their `deposit`s as you passed them (it is not measured). With `findBuffers`, this is how
  * to recover what a killed process left behind: it could not clean up.
  */
 export async function closeBuffers(client: KitClient | Transport, buffers: { address: Address; deposit: bigint }[], options: Partial<PlanOptions> = {}): Promise<bigint> {
