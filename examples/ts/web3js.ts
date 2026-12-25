@@ -1,7 +1,7 @@
-// Upload without a Kit client: give `upload` a way to send and a way to read.
+// Without a Kit client: give the call a way to send and a way to read.
 import { readFileSync } from "node:fs";
 import { Connection, Keypair, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { getCloseInstruction, withBuffer, type Transport } from "@blueshift-gg/nanobuffer";
+import { sendWithBuffer, type Transport } from "@blueshift-gg/nanobuffer";
 
 const connection = new Connection(process.env.RPC_URL ?? "https://api.devnet.solana.com", "confirmed");
 const keypair = await Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(process.env.SIGNER!, "utf8"))));
@@ -22,9 +22,9 @@ const transport: Transport = {
     read: async (address) => (await connection.getAccountInfo(new PublicKey(address)))?.data ?? null,
 };
 
-await withBuffer(transport, readFileSync(process.argv[2]!), { authority, version: 0 }, async (buffer) => {
+// With web3.js the callback's instructions are plain Kit instructions: { programAddress, accounts, data }.
+await sendWithBuffer(transport, readFileSync(process.argv[2]!), { authority, version: 0 }, (buffer) => {
     console.log("uploaded to", buffer.address);
-    // Your program's instruction and the close, in one transaction:
-    await send([/* yourInstruction, */ getCloseInstruction(buffer)]);
+    return []; // your program's instructions; the close is added for you
 });
 console.log("closed");

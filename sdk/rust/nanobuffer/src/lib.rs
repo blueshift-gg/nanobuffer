@@ -1,17 +1,29 @@
-//! Read nanobuffer buffers from an on-chain program: data too big for one
-//! transaction, uploaded into an account first.
+//! Read nanobuffer buffers from an on-chain program.
+//!
+//! A program has two inputs: instruction data, which one transaction limits,
+//! and accounts. A buffer is an account used as input: an argument that
+//! didn't fit the transaction, or data someone publishes for programs to
+//! read.
+//!
+//! ```ignore
+//! // The big argument, written by this transaction's signer.
+//! let proof = nanobuffer::read(buffer, signer)?;
+//! // Data published by the one key that can write to your own deployment.
+//! let table = nanobuffer::sigma::read(buffer, &MY_SIGMABUFFER)?;
+//! ```
 //!
 //! A buffer is `[authority: 32][data]`. Anyone can create one, fill it, and
 //! assign it to any key without that key's signature, so the authority says
-//! who can change the buffer now, never who wrote it. Pick the read by why
-//! your program trusts the bytes:
+//! who can change the buffer now, never who wrote it. That is why [`read`]
+//! wants the authority's signature, as instruction data has its signers'.
+//! The other reads, by why your program trusts the bytes:
 //!
 //! | Your program trusts the bytes because | Read with |
 //! |---|---|
-//! | it verifies them itself, in this instruction (a proof, signatures over a known message, a hash it knows) | [`read_any`] |
+//! | their authority signs this transaction | [`read`] |
+//! | it verifies them itself, in this instruction (a proof, a hash it knows) | [`read_any`] |
 //! | it verifies them over several transactions, and they must not change in between | [`read_frozen`], after the uploader assigned the buffer to your program's PDA |
-//! | of who wrote them, and that key signs this transaction | [`read_signed`] |
-//! | of who wrote them, and that key doesn't sign (a keeper, a backend) | [`sigma::read`], on your own deployment |
+//! | of who published them, a key that doesn't sign (a keeper, a backend) | [`sigma::read`], on your own deployment |
 //!
 //! [`Write`], [`Close`] and [`Assign`] call nanobuffer by CPI, so the
 //! transaction must include the nanobuffer program.
@@ -36,7 +48,7 @@ const HEADER: usize = 32;
 /// `parse(buffer.owner, &buffer.try_borrow_data()?)`).
 ///
 /// This checks nothing about the authority: compare it yourself, as
-/// [`read_frozen`] or [`read_signed`] do, unless your program verifies the
+/// [`read_frozen`] or [`read`] do, unless your program verifies the
 /// data itself.
 ///
 /// Errors: [`IllegalOwner`](ProgramError::IllegalOwner) if nanobuffer doesn't
@@ -65,7 +77,7 @@ pub fn parse<'a>(
 /// Errors: those of [`parse`]; a borrow error if the buffer is mutably
 /// borrowed.
 pub fn read_any(buffer: &AccountView) -> Result<Ref<'_, [u8]>, ProgramError> {
-    read(buffer, |_| Ok(()))
+    borrow(buffer, |_| Ok(()))
 }
 
 /// Borrows the data of a buffer that only your program can change: one whose
@@ -85,7 +97,7 @@ pub fn read_frozen<'a>(
     buffer: &'a AccountView,
     holder: &Address,
 ) -> Result<Ref<'a, [u8]>, ProgramError> {
-    read(buffer, |authority| {
+    borrow(buffer, |authority| {
         if authority == holder {
             Ok(())
         } else {
@@ -94,8 +106,8 @@ pub fn read_frozen<'a>(
     })
 }
 
-/// Borrows the data of a buffer that `authority` controls and, by signing
-/// this transaction, vouches for.
+/// Borrows the data of a buffer whose authority signed this transaction:
+/// an argument too big for the instruction data, with the same trust.
 ///
 /// Without the signature the authority would prove nothing: anyone can fill
 /// a buffer and assign it to a key they don't hold. For a writer that
@@ -104,7 +116,7 @@ pub fn read_frozen<'a>(
 /// Errors: those of [`read_frozen`];
 /// [`MissingRequiredSignature`](ProgramError::MissingRequiredSignature) if
 /// `authority` didn't sign.
-pub fn read_signed<'a>(
+pub fn read<'a>(
     buffer: &'a AccountView,
     authority: &AccountView,
 ) -> Result<Ref<'a, [u8]>, ProgramError> {
@@ -115,7 +127,7 @@ pub fn read_signed<'a>(
 }
 
 /// Drop the result before a [`Write`] or [`Close`] of the same buffer.
-fn read(
+fn borrow(
     buffer: &AccountView,
     check: impl FnOnce(&Address) -> ProgramResult,
 ) -> Result<Ref<'_, [u8]>, ProgramError> {

@@ -53,8 +53,8 @@ export interface PlanOptions {
     program?: Address;
     /**
      * Names the buffer: the same authority, seed and program always give the
-     * same address. Default: derived from the data's sha256, so uploading
-     * the same data again finds the same buffer and carries on.
+     * same address. At most 32 characters. Default: derived from the data's
+     * sha256, so sending the same data again finds the same buffer.
      */
     seed?: string;
     /** `1` (default) for 4096-byte transactions; `0` or `"legacy"` for 1232-byte ones. */
@@ -73,8 +73,6 @@ export interface UploadPlan {
     create: UploadTransaction;
     /** `writes[i]` writes chunk `i`. Send them in any order, in parallel, as often as needed. */
     writes: UploadTransaction[];
-    /** Closes the buffer: the deposit goes back to the authority. */
-    close: UploadTransaction;
     /** The chunks whose bytes are not in the account yet. Throws if the account is not this buffer's size. */
     missing(accountData: Uint8Array): number[];
 }
@@ -86,9 +84,9 @@ export class UploadError extends Error {
          * - `"create"`: the buffer could not be created; `cause` is the transaction's error.
          * - `"size"`: an account of another size is at the buffer's address; choose another `seed`.
          * - `"incomplete"`: chunks are still missing and sending them again landed nothing; `cause` is the last error. Run the same call again to carry on, or close the buffer.
-         * - `"close"`: the buffer could not be closed; `cause` is the transaction's error. Close it to get the deposit back.
+         * - `"send"`: the data is in the buffer, but the transaction that uses and closes it failed; `cause` is its error. Run the same call again, or close the buffer.
          */
-        readonly reason: "create" | "size" | "incomplete" | "close",
+        readonly reason: "create" | "size" | "incomplete" | "send",
         /** The buffer account. Unless the reason is `"create"`, it exists and holds a deposit only its authority can reclaim, by closing it. */
         readonly address: Address,
         message: string,
@@ -123,8 +121,8 @@ function writeUnits(n: number, nano: boolean, claimedBy?: Address): number {
 /**
  * Plans an upload without sending anything: the buffer's address, and one
  * ready transaction message per step. Use it to sign and send yourself, for
- * example with a wallet library of your own; `withBuffer` does the same
- * steps with a client.
+ * example with a wallet library of your own; `sendWithBuffer` and `publish`
+ * do the same steps with a client.
  */
 export async function planUpload(data: Uint8Array, options: PlanOptions): Promise<UploadPlan> {
     const program = options.program ?? NANOBUFFER_PROGRAM_ADDRESS;
@@ -179,7 +177,6 @@ export async function planUpload(data: Uint8Array, options: PlanOptions): Promis
         deposit,
         create: createMessage(chunks[0]!.bytes),
         writes: chunks.map((c) => writeMessage(c.offset, c.bytes)),
-        close: message([getCloseInstruction({ address, authority, program })], header ? 29 : 28),
         missing(accountData) {
             if (accountData.length !== size) throw new UploadError("size", address, `${address} holds ${accountData.length} bytes, not the ${size} this upload needs`);
             return chunks.flatMap((c, i) => (c.bytes.every((b, k) => accountData[header + c.offset + k] === b) ? [] : [i]));
@@ -187,9 +184,11 @@ export async function planUpload(data: Uint8Array, options: PlanOptions): Promis
     };
 }
 
-/** A Kit client: `createClient().use(payer(signer)).use(solanaRpc({ rpcUrl }))`. Its payer signs; only its `rpc` is called. */
+/** A Kit client: `createClient().use(payer(signer)).use(solanaRpc({ rpcUrl }))`. */
 export type KitClient = ClientWithPayer &
-    ClientWithRpc<GetAccountInfoApi & GetBlockHeightApi & GetLatestBlockhashApi & GetSignatureStatusesApi & SendTransactionApi>;
+    ClientWithRpc<GetAccountInfoApi & GetBlockHeightApi & GetLatestBlockhashApi & GetSignatureStatusesApi & SendTransactionApi> & {
+        sendTransaction(instructions: Instruction[]): Promise<unknown>;
+    };
 
 /** Any other way to reach the network. */
 export interface Transport {
@@ -278,8 +277,8 @@ const viaKit = ({ rpc }: KitClient, signers: TransactionSigner[], concurrency: n
 
 const sol = (lamports: bigint) => `${Number(lamports) / 1e9} SOL`;
 
-/** The upload and its way to the network, shared by `withBuffer` and `uploadAndKeep`. */
-async function start(client: KitClient | Transport, data: Uint8Array, options: UploadOptions) {
+/** Uploads `data` and resolves, once every byte is in the account, to the buffer and the plan that made it. */
+async function put(client: KitClient | Transport, data: Uint8Array, options: UploadOptions) {
     const kit = "rpc" in client ? client : undefined;
     const authority = options.authority ?? kit!.payer;
     const payer = options.payer ?? kit?.payer ?? authority;
@@ -295,86 +294,79 @@ async function start(client: KitClient | Transport, data: Uint8Array, options: U
     const signers = [payer, authority].filter((who): who is TransactionSigner => typeof who !== "string").filter((signer, i, all) => all.findIndex((other) => other.address === signer.address) === i);
     const sendAll = kit ? viaKit(kit, signers, concurrency) : viaTransport(client as Transport, concurrency);
     const buffer: BufferAccounts = { address, authority, ...(options.program && { program: options.program }) };
-    const held = `${address} holds ${sol(plan.deposit)}: run the same call again to carry on, or close it`;
+    /** What an error says when the buffer is left holding its deposit. */
+    const held = `${address} holds ${Number(plan.deposit) / 1e9} SOL: run the same call again to carry on (nothing is uploaded twice), or close it`;
 
-    const upload = async () => {
-        let account = await read(address);
-        for (let stalls = 0; ; ) {
-            const missing = account ? plan.missing(account) : plan.writes.map((_, i) => i).slice(1);
-            if (account) {
-                const left = missing.reduce((n, i) => n + chunkLength(plan.writes[i]!, options.program ?? NANOBUFFER_PROGRAM_ADDRESS), 0);
-                options.onProgress?.({ written: data.length - left, total: data.length });
-                if (missing.length === 0) return;
-            }
-            const writes = missing.slice(0, BATCH - 1).map((i) => plan.writes[i]!);
-            // The create carries the first write: alone, anyone could claim the new account.
-            const failure = await sendAll(account ? writes : [plan.create, ...writes], !account).catch((e: unknown) => {
-                throw account ? new UploadError("incomplete", address, `nothing was signed. ${held}`, { cause: e }) : new UploadError("create", address, `the buffer ${address} wasn't created`, { cause: e });
-            });
-            const now = await read(address);
-            if (!now) throw new UploadError(account ? "incomplete" : "create", address, account ? `the buffer ${address} was closed during the upload` : `the buffer ${address} wasn't created`, { cause: failure });
-            stalls = account && plan.missing(now).length === missing.length ? stalls + 1 : 0;
-            if (stalls === STALLS) throw new UploadError("incomplete", address, `${missing.length} of ${plan.writes.length} chunks are still missing. ${held}`, { cause: failure });
-            account = now;
+    let account = await read(address);
+    for (let stalls = 0; ; ) {
+        const missing = account ? plan.missing(account) : plan.writes.map((_, i) => i).slice(1);
+        if (account) {
+            const left = missing.reduce((n, i) => n + chunkLength(plan.writes[i]!, options.program ?? NANOBUFFER_PROGRAM_ADDRESS), 0);
+            options.onProgress?.({ written: data.length - left, total: data.length });
+            if (missing.length === 0) return { buffer, payer, held };
         }
-    };
-    /** Closes the buffer unless it is already gone. Resolves to the error if it is still there afterwards. */
-    const close = async () => {
-        if (!(await read(address))) return;
-        const failure = await sendAll([plan.close]).catch((e: unknown) => e);
-        if (await read(address)) return new UploadError("close", address, `the buffer wasn't closed. ${address} holds ${sol(plan.deposit)} until its authority closes it`, { cause: failure });
-    };
-    return { buffer, upload, close };
-}
-
-/**
- * Lends you a buffer holding `data`: uploads it, runs `use`, closes the
- * buffer, and resolves to what `use` returned. The deposit comes back
- * whether `use` returns or throws, and it is fine for `use` to close the
- * buffer itself, in the transaction that reads it.
- *
- * - If `use` throws, the buffer is closed and the same error is thrown.
- * - If the close fails, an `UploadError` with reason `"close"` names the
- *   buffer still holding the deposit.
- * - If the upload gives up, `use` never runs and the buffer is kept, so the
- *   same call carries on where it stopped: it finds the same buffer (see
- *   `seed`) and sends only what is missing.
- *
- * With a Kit client, the client's payer pays and is the authority unless you
- * pass another, and each batch of up to 150 transactions is signed in one
- * call. With a `Transport`, pass `authority`.
- */
-export async function withBuffer<T>(client: KitClient, data: Uint8Array, use: (buffer: BufferAccounts) => T | Promise<T>): Promise<T>;
-export async function withBuffer<T>(client: KitClient, data: Uint8Array, options: UploadOptions, use: (buffer: BufferAccounts) => T | Promise<T>): Promise<T>;
-export async function withBuffer<T>(transport: Transport, data: Uint8Array, options: UploadOptions & Pick<PlanOptions, "authority">, use: (buffer: BufferAccounts) => T | Promise<T>): Promise<T>;
-export async function withBuffer<T>(client: KitClient | Transport, data: Uint8Array, ...rest: [UploadOptions, (buffer: BufferAccounts) => T | Promise<T>] | [(buffer: BufferAccounts) => T | Promise<T>]): Promise<T> {
-    const [options, use] = rest.length === 2 ? rest : [{}, rest[0]];
-    const { buffer, upload, close } = await start(client, data, options);
-    await upload();
-    let result: T;
-    try {
-        result = await use(buffer);
-    } catch (error) {
-        const unclosed = await close();
-        if (unclosed && error instanceof Error && error.cause === undefined) error.cause = unclosed;
-        throw error;
+        const writes = missing.slice(0, BATCH - 1).map((i) => plan.writes[i]!);
+        // The create carries the first write: alone, anyone could claim the new account.
+        const failure = await sendAll(account ? writes : [plan.create, ...writes], !account).catch((e: unknown) => {
+            throw account ? new UploadError("incomplete", address, `nothing was signed. ${held}`, { cause: e }) : new UploadError("create", address, `the buffer ${address} wasn't created`, { cause: e });
+        });
+        const now = await read(address);
+        if (!now) throw new UploadError(account ? "incomplete" : "create", address, account ? `the buffer ${address} was closed during the upload` : `the buffer ${address} wasn't created`, { cause: failure });
+        stalls = account && plan.missing(now).length === missing.length ? stalls + 1 : 0;
+        if (stalls === STALLS) throw new UploadError("incomplete", address, `${missing.length} of ${plan.writes.length} chunks are still missing. ${held}`, { cause: failure });
+        account = now;
     }
-    const unclosed = await close();
-    if (unclosed) throw unclosed;
-    return result;
+}
+
+type Build = (buffer: BufferAccounts) => Instruction[] | Promise<Instruction[]>;
+
+/**
+ * Sends instructions that need more bytes than a transaction carries.
+ * Uploads `data` to a buffer, then sends the instructions `build` returns
+ * and the buffer's close in one transaction: your program reads the bytes
+ * and the deposit comes back, or neither happens. Resolves to what sending
+ * that transaction resolved to.
+ *
+ * If the upload gives up, or that transaction fails, the buffer is kept and
+ * the `UploadError` names it. Running the same call again finds it (see
+ * `seed`), uploads only what is missing, and sends the transaction again.
+ *
+ * With a Kit client, the client's payer pays and is the buffer's authority
+ * unless you pass another, and each batch of up to 150 upload transactions
+ * is signed in one call. With a `Transport`, pass `authority`.
+ */
+export async function sendWithBuffer<TClient extends KitClient>(client: TClient, data: Uint8Array, build: Build): Promise<Awaited<ReturnType<TClient["sendTransaction"]>>>;
+export async function sendWithBuffer<TClient extends KitClient>(client: TClient, data: Uint8Array, options: UploadOptions, build: Build): Promise<Awaited<ReturnType<TClient["sendTransaction"]>>>;
+export async function sendWithBuffer(transport: Transport, data: Uint8Array, options: UploadOptions & Pick<PlanOptions, "authority">, build: Build): Promise<unknown>;
+export async function sendWithBuffer(client: KitClient | Transport, data: Uint8Array, ...rest: [UploadOptions, Build] | [Build]): Promise<unknown> {
+    const [options, build] = rest.length === 2 ? rest : [{}, rest[0]];
+    const { buffer, payer, held } = await put(client, data, options);
+    const instructions = [...(await build(buffer)), getCloseInstruction(buffer)];
+    try {
+        if ("rpc" in client) return await client.sendTransaction(instructions);
+        // Your instructions' costs are unknown here, so this transaction asks for the runtime's maximums.
+        const message = setTransactionMessageFeePayer(toAddress(payer), appendTransactionMessageInstructions(instructions, createTransactionMessage({ version: options.version ?? 1 }) as TransactionMessage));
+        return await client.send(setTransactionMessageLoadedAccountsDataSizeLimit(64 * 1024 * 1024, setTransactionMessageComputeUnitLimit(1_400_000, message)));
+    } catch (e) {
+        throw new UploadError("send", buffer.address, `the transaction failed. ${held}`, { cause: e });
+    }
 }
 
 /**
- * Uploads `data` like `withBuffer`, and leaves the buffer open: it holds
- * its deposit until you close it. Resolves, once every byte is there, to
- * what the instruction builders take: `getCloseInstruction(buffer)`.
+ * Publishes `data` in an account that stays open for programs to read, and
+ * resolves to it once every byte is there. The same `name` is the same
+ * account (per authority and program): the first call creates it, later
+ * calls send only the chunks that changed.
+ *
+ * Only one transaction is atomic. An update of several chunks can be read
+ * half done, and nothing orders writes: one that lands late overwrites a
+ * newer one. The account holds its deposit until you close it with
+ * `getCloseInstruction`.
  */
-export async function uploadAndKeep(client: KitClient, data: Uint8Array, options?: UploadOptions): Promise<BufferAccounts>;
-export async function uploadAndKeep(transport: Transport, data: Uint8Array, options: UploadOptions & Pick<PlanOptions, "authority">): Promise<BufferAccounts>;
-export async function uploadAndKeep(client: KitClient | Transport, data: Uint8Array, options: UploadOptions = {}): Promise<BufferAccounts> {
-    const { buffer, upload } = await start(client, data, options);
-    await upload();
-    return buffer;
+export async function publish(client: KitClient, name: string, data: Uint8Array, options?: Omit<UploadOptions, "seed">): Promise<BufferAccounts>;
+export async function publish(transport: Transport, name: string, data: Uint8Array, options: Omit<UploadOptions, "seed"> & Pick<PlanOptions, "authority">): Promise<BufferAccounts>;
+export async function publish(client: KitClient | Transport, name: string, data: Uint8Array, options: Omit<UploadOptions, "seed"> = {}): Promise<BufferAccounts> {
+    return (await put(client, data, { ...options, seed: name })).buffer;
 }
 
 /**

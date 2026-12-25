@@ -15,7 +15,7 @@ import {
     type TransactionVersion,
 } from "@solana/kit";
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { NANOBUFFER_PROGRAM_ADDRESS, UploadError, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, uploadAndKeep, withBuffer, type UploadPlan, type UploadTransaction } from "../sdk/ts/index";
+import { NANOBUFFER_PROGRAM_ADDRESS, UploadError, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, publish, type UploadPlan, type UploadTransaction } from "../sdk/ts/index";
 import { SIGMABUFFER_DEPOSIT, getSigmaBufferAuthority, getSigmaBufferDeployment, getSigmaBufferProgram } from "../sdk/ts/sigma";
 
 const randomAddress = (): Address => getAddressDecoder().decode(randomBytes(32));
@@ -164,11 +164,11 @@ describe("nanobuffer SDK", () => {
     it("uploads with self-healing when most writes are dropped, then finds nothing left to do", async () => {
         const data = new Uint8Array(randomBytes(60_000));
         for (const [owner, program] of variants) {
-            const plan = await planUpload(data, { authority, program });
+            const plan = await planUpload(data, { seed: "t", authority, program });
             let dropping = 0.2;
             const net = chain(plan, owner, (m) => !net.isCreate(m) && Math.random() < dropping);
             const progress: number[] = [];
-            const address = (await uploadAndKeep(net, data, { authority, program, onProgress: (p) => progress.push(p.written / p.total) })).address;
+            const address = (await publish(net, "t", data, { authority, program, onProgress: (p) => progress.push(p.written / p.total) })).address;
             expect(address).to.equal(plan.address);
             expect(net.sent.length).to.be.greaterThan(plan.writes.length);
             expect(net.sent.filter(net.isCreate).length).to.equal(1);
@@ -178,7 +178,7 @@ describe("nanobuffer SDK", () => {
             // Again: the same buffer, already complete, nothing sent.
             net.sent.length = 0;
             dropping = 0;
-            expect((await uploadAndKeep(net, data, { authority, program })).address).to.equal(address);
+            expect((await publish(net, "t", data, { authority, program })).address).to.equal(address);
             expect(net.sent.length).to.equal(0);
         }
     });
@@ -186,12 +186,12 @@ describe("nanobuffer SDK", () => {
     it("resumes an upload into an existing account without creating it again", async () => {
         const data = new Uint8Array(randomBytes(20_000));
         for (const [owner, program] of variants) {
-            const plan = await planUpload(data, { authority, program });
+            const plan = await planUpload(data, { seed: "t", authority, program });
             const net = chain(plan, owner, () => false);
             await net.send(plan.create);
             await net.send(plan.writes[2]!);
             net.sent.length = 0;
-            await uploadAndKeep(net, data, { authority, program });
+            await publish(net, "t", data, { authority, program });
             expect(net.sent.some(net.isCreate)).to.equal(false);
             expect(net.sent.length).to.equal(plan.writes.length - 2);
             expect(plan.missing((await net.read())!)).to.deep.equal([]);
@@ -200,19 +200,19 @@ describe("nanobuffer SDK", () => {
 
     it("says which buffer holds a deposit when an upload cannot finish", async () => {
         const data = new Uint8Array(randomBytes(9_000));
-        const plan = await planUpload(data, { authority });
+        const plan = await planUpload(data, { seed: "t", authority });
         const failure = (p: Promise<unknown>) => p.then(() => null, (e) => e as UploadError);
 
         const noCreate = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, (m) => noCreate.isCreate(m));
-        const create = await failure(uploadAndKeep(noCreate, data, { authority }));
+        const create = await failure(publish(noCreate, "t", data, { authority }));
         expect([create?.reason, create?.address, (create?.cause as Error).message]).to.deep.equal(["create", plan.address, "dropped"]);
 
         const wrongSize = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, () => false);
         wrongSize.set(new Uint8Array(9_000 + 33));
-        expect((await failure(uploadAndKeep(wrongSize, data, { authority })))?.reason).to.equal("size");
+        expect((await failure(publish(wrongSize, "t", data, { authority })))?.reason).to.equal("size");
 
         const noWrites = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, (m) => !noWrites.isCreate(m));
-        const incomplete = await failure(uploadAndKeep(noWrites, data, { authority }));
+        const incomplete = await failure(publish(noWrites, "t", data, { authority }));
         expect(incomplete).to.be.instanceOf(UploadError);
         expect([incomplete?.reason, incomplete?.address, (incomplete?.cause as Error).message]).to.deep.equal(["incomplete", plan.address, "dropped"]);
         expect(incomplete?.message).to.contain("SOL");
@@ -221,7 +221,7 @@ describe("nanobuffer SDK", () => {
 
     it("limits the transactions in flight", async () => {
         const data = new Uint8Array(randomBytes(40_000));
-        const plan = await planUpload(data, { authority });
+        const plan = await planUpload(data, { seed: "t", authority });
         const net = chain(plan, NANOBUFFER_PROGRAM_ADDRESS, () => false);
         let inFlight = 0;
         let peak = 0;
@@ -231,7 +231,7 @@ describe("nanobuffer SDK", () => {
             inFlight--;
             return net.send(m);
         };
-        await uploadAndKeep({ send, read: net.read }, data, { authority, concurrency: 3 });
+        await publish({ send, read: net.read }, "t", data, { authority, concurrency: 3 });
         expect(peak).to.equal(3);
     });
 

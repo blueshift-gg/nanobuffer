@@ -1,9 +1,9 @@
-// Deploy your own sigmabuffer, then upload to it.
+// Deploy your own sigmabuffer, then publish to it: only your key can ever write its accounts.
 import { readFileSync } from "node:fs";
 import { createClient } from "@solana/kit";
 import { solanaRpc } from "@solana/kit-plugin-rpc";
 import { signerFromFile } from "@solana/kit-plugin-signer";
-import { withBuffer } from "@blueshift-gg/nanobuffer";
+import { getCloseInstruction, publish } from "@blueshift-gg/nanobuffer";
 import { getSigmaBufferDeployment } from "@blueshift-gg/nanobuffer/sigma";
 
 const client = await createClient()
@@ -19,7 +19,8 @@ console.log("program", program);
 // A program can be called from the slot after its deploy.
 await new Promise((resolve) => setTimeout(resolve, 1000));
 
-await withBuffer(client, readFileSync(process.argv[2]!), { program }, async (buffer) => {
-    console.log("uploaded to", buffer.address);
-});
+const buffer = await publish(client, "table", readFileSync(process.argv[2]!), { program });
+console.log("published at", buffer.address);
+
+await client.sendTransaction([getCloseInstruction(buffer)]);
 console.log("closed");

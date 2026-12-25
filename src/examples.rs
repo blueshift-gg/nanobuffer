@@ -343,7 +343,7 @@ fn a_buffer_assigned_to_you_is_not_your_data() {
     // The authority check alone accepts bytes ME never wrote or signed for...
     assert!(cpi.run_as(ME, false, &op(8)).program_result.is_ok());
     assert!(cpi.run_as(ME, false, &op(12)).program_result.is_ok());
-    // ...so read_signed also wants ME's signature, which is ME choosing this buffer.
+    // ...so read also wants ME's signature, which is ME choosing this buffer.
     assert!(err(&cpi.run_as(ME, false, &op(11))).contains("MissingRequiredSignature"));
     assert!(cpi.run_as(ME, true, &op(11)).program_result.is_ok());
 }
