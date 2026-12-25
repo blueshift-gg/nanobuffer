@@ -1,5 +1,5 @@
 // Send a program data of any size:
-//   SIGNER=key.json RPC_URL=http://127.0.0.1:8899 npx vite-node examples/ts/write.ts <file>
+//   SIGNER=key.json RPC_URL=http://127.0.0.1:8899 npx vite-node -c vitest.config.ts examples/ts/write.ts <file>
 import { readFileSync } from "node:fs";
 import { address, createKeyPairSignerFromBytes, createSolanaRpc } from "@solana/kit";
 import { NanoBuffer } from "@blueshift-gg/nanobuffer";

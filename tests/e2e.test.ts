@@ -163,6 +163,11 @@ describe("e2e: data of any size, as input to an instruction", () => {
         const write = nano.write(large, verify(await sha256(large)));
         let plan = await write.transactions([signer]);
         expect(plan.transactions.length).toBe(plan.chunks);
+        // The same plan as bare instructions: one array per transaction, no compute budget.
+        const bare = await write.instructions([signer]);
+        expect(bare.instructions.length).toBe(plan.chunks);
+        expect(bare.instructions.flat().length).toBeGreaterThan(plan.chunks); // the create's system instructions and every write
+        expect(bare.instructions.flat().every((ix) => !ix.programAddress.startsWith("ComputeBudget"))).toBe(true);
         // Send the create and only some of the writes: the plan then asks for the rest.
         await client.sendTransaction(plan.transactions[0]!);
         await client.sendTransaction(plan.transactions[2]!);

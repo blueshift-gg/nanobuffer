@@ -1,5 +1,5 @@
 // The same job as write.ts, taken apart: get the transactions and send them yourself.
-//   SIGNER=key.json RPC_URL=http://127.0.0.1:8899 npx vite-node examples/ts/plan.ts <file>
+//   SIGNER=key.json RPC_URL=http://127.0.0.1:8899 npx vite-node -c vitest.config.ts examples/ts/plan.ts <file>
 import { readFileSync } from "node:fs";
 import { address, createClient } from "@solana/kit";
 import { solanaRpc } from "@solana/kit-plugin-rpc";

@@ -337,6 +337,7 @@ const held = (plan: BufferPlan) => `${plan.address} holds ${Number(plan.deposit)
 
 /** No transaction carries more, so larger data isn't tried inline. */
 const INLINE_MAX = 4096;
+const COMPUTE_BUDGET = "ComputeBudget111111111111111111111111111111";
 
 /** The runtime's maximum limits, for a transaction whose cost isn't known. */
 const withMaximums = (m: BufferTransaction) => setTransactionMessageLoadedAccountsDataSizeLimit(64 * 1024 * 1024, setTransactionMessageComputeUnitLimit(1_400_000, m));
@@ -511,6 +512,17 @@ export class Write<T> {
     }
 
     /**
+     * The same as `transactions`, as bare instructions: one array per
+     * transaction, without the compute budget. Each array fills a
+     * transaction of the client's `version`, so give it one of its own.
+     */
+    async instructions(signers: Signers): Promise<Omit<WritePlan, "transactions" | "last"> & { instructions: Instruction[][]; last: Instruction[] | null }> {
+        const { transactions, last, ...plan } = await this.transactions(signers);
+        const bare = (m: BufferTransaction) => m.instructions.filter((ix) => ix.programAddress !== COMPUTE_BUDGET);
+        return { ...plan, instructions: transactions.map(bare), last: last && bare(last) };
+    }
+
+    /**
      * Carries the write out, and resolves once it is confirmed: to the
      * signature of your transaction with a callback (`undefined` with a
      * `transport`), to the buffer without one.
@@ -551,12 +563,17 @@ export class Close {
         return this.buffers.map((address) => getCloseInstruction({ address, authority, program: this.client.program }));
     }
 
-    /** Ten closes per transaction, confirmed. */
-    async send(signers: Signers): Promise<void> {
+    /** The same closes as transactions, ten in each. */
+    transactions(signers: Signers): BufferTransaction[] {
         const instructions = this.instructions(signers);
+        return Array.from({ length: Math.ceil(instructions.length / 10) }, (_, i) => this.client.message(parties(signers).payer, instructions.slice(i * 10, i * 10 + 10)));
+    }
+
+    /** Sends them, one transaction after another, confirmed. */
+    async send(signers: Signers): Promise<void> {
         const sendAll = this.client.sender(signers);
-        for (let at = 0; at < instructions.length; at += 10) {
-            const { failure } = await sendAll([this.client.message(parties(signers).payer, instructions.slice(at, at + 10))]);
+        for (const transaction of this.transactions(signers)) {
+            const { failure } = await sendAll([transaction]);
             if (failure) throw failure;
         }
     }
@@ -575,8 +592,13 @@ export class Assign {
         return getAssignInstruction({ address: this.buffer, authority: parties(signers).authority, newAuthority: this.newAuthority });
     }
 
+    /** The same, as a transaction. */
+    transaction(signers: Signers): BufferTransaction {
+        return this.client.message(parties(signers).payer, [this.instruction(signers)]);
+    }
+
     async send(signers: Signers): Promise<void> {
-        const { failure } = await this.client.sender(signers)([this.client.message(parties(signers).payer, [this.instruction(signers)])]);
+        const { failure } = await this.client.sender(signers)([this.transaction(signers)]);
         if (failure) throw failure;
     }
 }

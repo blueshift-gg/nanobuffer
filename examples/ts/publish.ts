@@ -1,5 +1,5 @@
 // Publish data for programs to read, update it in place, and see what a key has open:
-//   SIGNER=key.json RPC_URL=http://127.0.0.1:8899 npx vite-node examples/ts/publish.ts <file>
+//   SIGNER=key.json RPC_URL=http://127.0.0.1:8899 npx vite-node -c vitest.config.ts examples/ts/publish.ts <file>
 import { readFileSync } from "node:fs";
 import { createKeyPairSignerFromBytes, createSolanaRpc } from "@solana/kit";
 import { BufferError, NanoBuffer } from "@blueshift-gg/nanobuffer";
@@ -39,4 +39,7 @@ await nano.close(...open.map((b) => b.address)).send([signer]);
 // Or take any operation apart, for your own transaction:
 const instructions = nano.close(buffer).instructions([signer]);
 const instruction = nano.assign(buffer, signer.address).instruction([signer]);
-console.log(instructions.length, instruction.programAddress);
+// Or as transactions, to sign and send your own way:
+const transactions = nano.close(buffer).transactions([signer]);
+const transaction = nano.assign(buffer, signer.address).transaction([signer]);
+console.log(instructions.length, instruction.programAddress, transactions.length, transaction.version);

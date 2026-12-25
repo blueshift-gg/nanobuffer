@@ -37,14 +37,16 @@ A nanobuffer's authority is who can change or close it now, like a loader buffer
 
 ## In your client
 
-| Call | `.send([signer])` resolves to | Or take it apart |
+| Call | `.send([signer])` resolves to | Or take it as |
 |---|---|---|
-| `nano.write(data, (data) => instructions)` | your transaction's signature | `.transactions([signer])` |
-| `nano.write(data, { seed })` | the buffer, which stays open | `.transactions([signer])` |
-| `nano.close(buffer)` | | `.instructions([signer])` |
-| `nano.assign(buffer, newAuthority)` | | `.instruction([signer])` |
+| `nano.write(data, (data) => instructions)` | your transaction's signature | `.transactions([signer])`, `.instructions([signer])` |
+| `nano.write(data, { seed })` | the buffer, which stays open | `.transactions([signer])`, `.instructions([signer])` |
+| `nano.close(buffer)` | | `.transactions([signer])`, `.instructions([signer])` |
+| `nano.assign(buffer, newAuthority)` | | `.transaction([signer])`, `.instruction([signer])` |
 | `nano.read(address)` | the data, or `null` (no `.send`) | |
 | `nano.list(authority)` | open buffers and their deposits (no `.send`) | |
+
+Every operation comes as transactions, ready to sign, or as bare instructions for your own. A write's instructions are one array per transaction, already cut to fill it.
 
 Options: `rpc`, `version` (`1` by default, `0` for wallets that can't sign version 1), `concurrency` (10). For web3.js or any other sender, pass `transport` in place of `rpc`: [`web3js.ts`](examples/ts/web3js.ts). Sending the transactions yourself: [`plan.ts`](examples/ts/plan.ts).
 

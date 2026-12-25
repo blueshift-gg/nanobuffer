@@ -1,5 +1,5 @@
 // Deploy your own sigmabuffer, publish to it, close:
-//   SIGNER=key.json RPC_URL=http://127.0.0.1:8899 npx vite-node examples/ts/sigma.ts <file>
+//   SIGNER=key.json RPC_URL=http://127.0.0.1:8899 npx vite-node -c vitest.config.ts examples/ts/sigma.ts <file>
 import { readFileSync } from "node:fs";
 import { createKeyPairSignerFromBytes, createSolanaRpc } from "@solana/kit";
 import { SigmaBuffer } from "@blueshift-gg/nanobuffer/sigma";

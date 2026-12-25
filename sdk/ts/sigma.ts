@@ -5,7 +5,7 @@
  * browser. `new SigmaBuffer(program, options)` then writes to it.
  */
 import { createAddressWithSeed, getAddressDecoder, getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
-import { BufferClient, type BufferOptions, type Signers } from "./client";
+import { BufferClient, type BufferOptions, type BufferTransaction, type Signers } from "./client";
 import { createAccountWithSeed, rentExemption, toAddress } from "./program";
 import {
     getDeployWithMaxDataLenInstruction,
@@ -165,12 +165,18 @@ export class Deploy {
         return (this.planned ??= plan({ ...this.input, deployer: signers[0]! }).then((d) => ({ instructions: d.instructions, program: d.programAddress })));
     }
 
-    /** Sends them, and resolves to a client for the new program once confirmed. */
-    async send(signers: Signers): Promise<SigmaBuffer> {
+    /** The same, as one transaction. */
+    async transaction(signers: Signers): Promise<{ transaction: BufferTransaction; program: Address }> {
         const { instructions, program } = await this.instructions(signers);
-        const client = new SigmaBuffer(program, this.options);
         // The first instruction is the plan's own compute limit; `message` sets one.
-        const { failure } = await client.sender(signers.slice(0, 1))([client.message(signers[0]!, instructions.slice(1))]);
+        return { transaction: new SigmaBuffer(program, this.options).message(signers[0]!, instructions.slice(1)), program };
+    }
+
+    /** Sends it, and resolves to a client for the new program once confirmed. */
+    async send(signers: Signers): Promise<SigmaBuffer> {
+        const { transaction, program } = await this.transaction(signers);
+        const client = new SigmaBuffer(program, this.options);
+        const { failure } = await client.sender(signers.slice(0, 1))([transaction]);
         if (failure) throw failure;
         return client;
     }
