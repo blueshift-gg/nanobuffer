@@ -14,7 +14,7 @@ import { AccountRole, address, createClient, createKeyPairSignerFromBytes, gener
 import { solanaRpc } from "@solana/kit-plugin-rpc";
 import { payer } from "@solana/kit-plugin-signer";
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { UploadError, closeBuffers, findBuffers, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, planSend, publish, sendWithArgument, type Argument, type BufferAccounts, type UploadTransaction } from "../sdk/ts/index";
+import { UploadError, closeBuffers, findBuffers, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, planSend, publish, sendWithArgument, type Argument, type BufferAccounts, type KitClient, type UploadTransaction } from "../sdk/ts/index";
 import { getSigmaBufferAuthority, getSigmaBufferDeployment } from "../sdk/ts/sigma";
 
 const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8899";
@@ -80,6 +80,26 @@ describe("e2e: any client", () => {
             await client.sendTransaction(getCloseInstruction({ address: buffer, authority: signer, program }));
             expect(await accountData(buffer)).toBeNull();
         }
+    });
+});
+
+describe("e2e: a wallet, as the website uses it", () => {
+    it("uploads with one approval per batch, keeps the buffer open, and closes it later", async () => {
+        // What a browser wallet offers: it signs many transactions per call and may change them.
+        let approvals = 0;
+        const wallet = { address: signer.address, modifyAndSignTransactions: async (txs: any) => (++approvals, Promise.all(txs.map(async (tx: any) => ({ ...tx, signatures: { ...tx.signatures, ...(await signer.signTransactions([tx]))[0] } })))) };
+        const site = { ...client, payer: wallet } as unknown as KitClient;
+        const data = new Uint8Array(randomBytes(16_000));
+        const seen: number[] = [];
+        const plan = await planUpload(data, { authority: signer.address, version: 0 });
+        const buffer = await publish(site, plan.seed, data, { version: 0, concurrency: 8, onProgress: ({ missing }) => seen.push(missing.length) });
+        expect(approvals).toBe(1);
+        expect(seen.at(-1)).toBe(0);
+        expect(Buffer.from((await accountData(buffer.address))!.subarray(32)).equals(Buffer.from(data))).toBe(true);
+        // Later, by hand: one more approval.
+        expect(await closeBuffers(site, [plan], { version: 0 })).toBe(plan.deposit);
+        expect(approvals).toBe(2);
+        expect(await accountData(buffer.address)).toBeNull();
     });
 });
 
