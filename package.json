@@ -37,5 +37,6 @@
     "repository": {
         "type": "git",
         "url": "git+https://github.com/blueshift-gg/nanobuffer.git"
-    }
+    },
+    "packageManager": "yarn@1.22.22"
 }
