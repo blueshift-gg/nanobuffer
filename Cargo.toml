@@ -12,11 +12,11 @@ authors = ["Blueshift <hello@blueshift.gg>"]
 
 [package]
 name = "nanobuffer-tests"
-version = "0.2.0"
-edition = "2021"
-description = "Parallel data buffers for Solana programs: nanobuffer (shared) and sigmabuffer (your own, single authority)"
-license = "MIT"
-authors = ["Dean Little <@deanmlittle>"]
+version = "0.0.1"
+edition.workspace = true
+description = "Tests for the nanobuffer and sigmabuffer programs"
+license.workspace = true
+authors.workspace = true
 publish = false
 
 # The program itself is src/nanobuffer/nanobuffer.s, built with `sbpf build`.
