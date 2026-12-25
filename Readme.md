@@ -35,7 +35,7 @@ let data = nanobuffer::sigma::read(buffer, &MY_SIGMABUFFER)?;
 ## Install
 
 ```bash
-npm i @blueshift-gg/nanobuffer @solana/kit   # your client
+npm i @blueshift-gg/nanobuffer @solana/kit @solana/kit-plugin-rpc @solana/kit-plugin-signer   # your client
 cargo add nanobuffer                         # your program
 ```
 
@@ -97,6 +97,11 @@ Write { buffer, authority, offset, bytes }.invoke()
 `client` is a Kit client with a payer and an RPC:
 
 ```ts
+import { address, createClient } from "@solana/kit";
+import { solanaRpc } from "@solana/kit-plugin-rpc";
+import { signerFromFile } from "@solana/kit-plugin-signer";
+import { sendWithArgument } from "@blueshift-gg/nanobuffer";
+
 const client = await createClient()
     .use(signerFromFile(process.env.SIGNER!))
     .use(solanaRpc({ rpcUrl: process.env.RPC_URL ?? "https://api.devnet.solana.com" }));
@@ -114,7 +119,7 @@ There are three layers, and each is the one above with a step handed to you:
 
 ### sendWithArgument
 
-`sendWithArgument(client, data, options?, build)` calls `build(argument)` for your instructions. Append `argument.data` to your instruction's data and `argument.accounts` to its accounts, as above. For the example's instruction the argument travels inline up to 982 bytes (legacy), 980 (version 0) or 3,882 (version 1).
+`sendWithArgument(client, data, options?, build)` calls `build(argument)` for your instructions, and resolves to whatever your client's `sendTransaction` resolves to. Append `argument.data` to your instruction's data and `argument.accounts` to its accounts, as above. For the example's instruction the argument travels inline up to 982 bytes (legacy), 980 (version 0) or 3,882 (version 1).
 
 Everything that can be checked is checked before anything is spent: the final transaction is built first and must fit, the program must be on the cluster, and a payer that cannot cover the deposit and fees is told how much is missing.
 
@@ -166,7 +171,7 @@ await client.sendTransaction([getWriteInstruction({ ...buffer, offset: 0, bytes:
 
 ### Getting deposits back
 
-An account holds its deposit until its authority closes it. A process killed mid-upload cannot clean up, and the chain doesn't record why an account exists: an unfinished upload and a published table look the same. So `findBuffers` lists them and you choose what `closeBuffers` closes:
+An account holds its deposit until its authority closes it. A process killed mid-upload cannot clean up, and the chain doesn't record why an account exists: an unfinished upload and a published table look the same. So `findBuffers` lists them, with each account's address, size (on nanobuffer, your data plus the 32-byte authority) and deposit, and you choose what `closeBuffers` closes:
 
 ```ts
 const open = await findBuffers(client.rpc, { authority: client.payer.address });

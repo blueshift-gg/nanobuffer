@@ -217,7 +217,7 @@ export async function planUpload(data: Uint8Array, options: PlanOptions): Promis
     return plan;
 }
 
-/** A Kit client: `createClient().use(payer(signer)).use(solanaRpc({ rpcUrl }))`. */
+/** A Kit client with a payer and an RPC: `createClient().use(signerFromFile(path)).use(solanaRpc({ rpcUrl }))`. */
 export type KitClient = ClientWithPayer &
     ClientWithRpc<GetAccountInfoApi & GetBalanceApi & GetBlockHeightApi & GetLatestBlockhashApi & GetSignatureStatusesApi & SendTransactionApi> & {
         sendTransaction(transaction: UploadTransaction): Promise<unknown>;
