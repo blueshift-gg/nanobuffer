@@ -100,7 +100,7 @@ version = "0.1.0"
 dependencies = [
  "nanobuffer",
  "pinocchio",
- "solana-address",
+ "solana-sha256-hasher",
 ]
 
 [[package]]

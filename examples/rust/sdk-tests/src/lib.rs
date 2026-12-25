@@ -5,11 +5,18 @@
 //!   1 nano write [offset u32][bytes]   2 nano close
 //!   3 sigma write [offset u32][bytes]   4 sigma close
 //!   6 nano assign (new authority: account 3)
-//!   8 nano read_bytes: data == [expected]   9 sigma read: data == [expected]
+//!   8 nano parse: authority is account 1, data == [expected]
+//!   9 sigma read: data == [expected]   10 read_any: data == [expected]
+//!   11 read_signed by account 1: data == [expected]
+//!   12 read_frozen under this program's PDA (account 1): data == [expected]
+//!   13 [bump]: assign the buffer from the PDA (account 1) to account 3
 #![no_std]
 use nanobuffer::{sigma, Assign, Close, Write};
 use pinocchio::{
-    entrypoint, error::ProgramError, nostd_panic_handler, AccountView, Address, ProgramResult,
+    cpi::{Seed, Signer},
+    entrypoint,
+    error::ProgramError,
+    nostd_panic_handler, AccountView, Address, ProgramResult,
 };
 use solana_address::address;
 
@@ -53,8 +60,20 @@ pub fn process(_program_id: &Address, accounts: &mut [AccountView], data: &[u8])
             Assign { buffer, authority, new_authority }.invoke()
         }
         // The path an Anchor program takes: owner and bytes, no AccountView.
-        8 => expect(nanobuffer::read_bytes(&buffer.owner(), &buffer.try_borrow()?, authority.address())?, rest),
+        8 => {
+            let bytes = buffer.try_borrow()?;
+            let (key, data) = nanobuffer::parse(&buffer.owner(), &bytes)?;
+            expect(data, rest).and(expect(key.as_ref(), authority.address().as_ref()))
+        }
         9 => expect(&sigma::read(buffer, program)?, rest),
+        10 => expect(&nanobuffer::read_any(buffer)?, rest),
+        11 => expect(&nanobuffer::read_signed(buffer, authority)?, rest),
+        12 => expect(&nanobuffer::read_frozen(buffer, authority.address())?, rest),
+        13 => {
+            let new_authority = accounts.get(3).ok_or(ProgramError::NotEnoughAccountKeys)?;
+            let seeds = [Seed::from(b"hold".as_slice()), Seed::from(rest)];
+            Assign { buffer, authority, new_authority }.invoke_signed(&[Signer::from(&seeds)])
+        }
         _ => Err(ProgramError::InvalidInstructionData),
     };
     result

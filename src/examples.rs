@@ -53,60 +53,52 @@ fn account(m: &Mollusk, owner: Pubkey, data: &[u8]) -> Account {
         rent_epoch: 0,
     }
 }
-fn nano(m: &Mollusk, owner: Pubkey, data: &[u8]) -> Account {
-    account(m, owner, &[ME.as_ref(), data].concat())
-}
 
-/// Call the example with the buffer, read-only, and `ME`, signing or not.
-fn call_as(m: &Mollusk, buffer: Account, signs: bool) -> InstructionResult {
+/// Call the example with the buffer, read-only, and `data`.
+fn call_with(m: &Mollusk, buffer: Account, data: &[u8]) -> InstructionResult {
     let ix = Instruction {
         program_id: EXAMPLE,
-        accounts: vec![
-            AccountMeta::new_readonly(BUFFER, false),
-            AccountMeta::new_readonly(ME, signs),
-        ],
-        data: vec![],
+        accounts: vec![AccountMeta::new_readonly(BUFFER, false)],
+        data: data.to_vec(),
     };
-    m.process_instruction(&ix, &[(BUFFER, buffer), (ME, Account::default())])
+    m.process_instruction(&ix, &[(BUFFER, buffer)])
 }
 fn call(m: &Mollusk, buffer: Account) -> InstructionResult {
-    call_as(m, buffer, true)
+    call_with(m, buffer, &[])
 }
 fn err(r: &InstructionResult) -> String {
     format!("{:?}", r.raw_result)
 }
 
 #[test]
-fn example_nanobuffer_reads_gm() {
+fn example_accepts_a_buffer_with_the_expected_hash() {
     let m = mollusk("nanobuffer_example");
-    let r = call(&m, nano(&m, NANOBUFFER, b"gm"));
-    assert!(r.program_result.is_ok(), "{:?}", r.raw_result);
-
-    assert!(
-        err(&call(&m, nano(&m, NANOBUFFER, b"gn"))).contains("InvalidAccountData"),
-        "other data"
-    );
-    assert!(
-        err(&call(&m, nano(&m, NANOBUFFER, b"gm!"))).contains("InvalidAccountData"),
-        "longer data"
-    );
-    let theirs = account(
+    let proof: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
+    let hash = solana_sha256_hasher::hash(&proof).to_bytes();
+    // Whoever the authority is: the bytes are what is checked.
+    let buffer = account(
         &m,
         NANOBUFFER,
-        &[Pubkey::new_unique().as_ref(), b"gm"].concat(),
+        &[Pubkey::new_unique().as_ref(), &proof].concat(),
     );
+    let r = call_with(&m, buffer.clone(), &hash);
+    assert!(r.program_result.is_ok(), "{:?}", r.raw_result);
+
+    let mut tampered = buffer.clone();
+    tampered.data[32 + 4999] ^= 1;
     assert!(
-        err(&call(&m, theirs)).contains("InvalidAccountData"),
-        "someone else's buffer"
+        err(&call_with(&m, tampered, &hash)).contains("InvalidInstructionData"),
+        "one bit off"
     );
+    let mut foreign = buffer;
+    foreign.owner = Pubkey::new_unique();
     assert!(
-        err(&call(&m, nano(&m, Pubkey::new_unique(), b"gm"))).contains("IllegalOwner"),
+        err(&call_with(&m, foreign, &hash)).contains("IllegalOwner"),
         "not owned by nanobuffer"
     );
-    // "gm" without the 32-byte authority in front is not a nanobuffer buffer.
     assert!(
-        err(&call(&m, account(&m, NANOBUFFER, b"gm"))).contains("InvalidAccountData"),
-        "no header"
+        err(&call_with(&m, account(&m, NANOBUFFER, b"gm"), &hash)).contains("InvalidAccountData"),
+        "too short to be a buffer"
     );
 }
 
@@ -166,9 +158,13 @@ impl Cpi {
         }
     }
     fn run(&mut self, data: &[u8]) -> InstructionResult {
+        self.run_as(ME, true, data)
+    }
+    /// Calls the test program with `second` as account 1, signing or not.
+    fn run_as(&mut self, second: Pubkey, signs: bool, data: &[u8]) -> InstructionResult {
         let mut metas = vec![
             AccountMeta::new(BUFFER, false),
-            AccountMeta::new(ME, true),
+            AccountMeta::new(second, signs),
             AccountMeta::new_readonly(self.program, false),
         ];
         if let Some(key) = self.extra {
@@ -233,11 +229,11 @@ fn sdk_nanobuffer_cpi_claims_writes_and_closes() {
     assert_eq!(cpi.get(&BUFFER).data, [ME.as_ref(), b"gM"].concat());
     assert!(
         cpi.run(&[&[8][..], b"gM"].concat()).program_result.is_ok(),
-        "unchecked read sees the authority and data"
+        "parse sees the authority and data"
     );
     assert!(
         cpi.run(&[&[8][..], b"gm"].concat()).program_result.is_err(),
-        "unchecked read, other data"
+        "parse, other data"
     );
     let before = cpi.get(&ME).lamports;
     assert!(cpi.run(&[2]).program_result.is_ok(), "close");
@@ -296,7 +292,7 @@ fn sdk_sigmabuffer_cpi_writes_and_closes() {
     );
     assert!(
         cpi.run(&[&[9][..], b"gm"].concat()).program_result.is_err(),
-        "unchecked read, other data"
+        "parse, other data"
     );
     let before = cpi.get(&ME).lamports;
     assert!(cpi.run(&[4]).program_result.is_ok(), "close");
@@ -342,13 +338,55 @@ fn assigned_to_me() -> Account {
 fn a_buffer_assigned_to_you_is_not_your_data() {
     let forged = assigned_to_me();
     assert_eq!(forged.data, [ME.as_ref(), b"gm"].concat());
-    // read_bytes proves control only, so it accepts the forgery...
-    let mut cpi = Cpi::new(NANOBUFFER, forged.clone());
-    assert!(cpi.run(&[&[8][..], b"gm"].concat()).program_result.is_ok());
-    // ...and read refuses it unless ME signs, which is ME choosing this buffer.
-    let m = mollusk("nanobuffer_example");
-    assert!(err(&call_as(&m, forged.clone(), false)).contains("MissingRequiredSignature"));
-    assert!(call_as(&m, forged, true).program_result.is_ok());
+    let mut cpi = Cpi::new(NANOBUFFER, forged);
+    let op = |op: u8| [&[op][..], b"gm"].concat();
+    // The authority check alone accepts bytes ME never wrote or signed for...
+    assert!(cpi.run_as(ME, false, &op(8)).program_result.is_ok());
+    assert!(cpi.run_as(ME, false, &op(12)).program_result.is_ok());
+    // ...so read_signed also wants ME's signature, which is ME choosing this buffer.
+    assert!(err(&cpi.run_as(ME, false, &op(11))).contains("MissingRequiredSignature"));
+    assert!(cpi.run_as(ME, true, &op(11)).program_result.is_ok());
+}
+
+#[test]
+fn bytes_can_change_between_steps_until_the_buffer_is_frozen() {
+    let m = Mollusk::default();
+    let fresh = account(&m, NANOBUFFER, &[0; 32 + 2]);
+    let rent = fresh.lamports;
+    let mut cpi = Cpi::new(NANOBUFFER, fresh);
+    let read = |op: u8, data: &[u8]| [&[op][..], data].concat();
+    assert!(cpi.run(&write_op(1, 0, b"gm")).program_result.is_ok());
+
+    // Step one verifies "gm"; before step two, the authority rewrites it.
+    assert!(cpi.run(&read(10, b"gm")).program_result.is_ok());
+    assert!(cpi.run(&write_op(1, 1, b"n")).program_result.is_ok());
+    assert!(cpi.run(&read(10, b"gm")).program_result.is_err());
+    assert!(cpi.run(&read(10, b"gn")).program_result.is_ok());
+
+    // Assigned to the reading program's PDA, nobody outside that program can write or close.
+    let (pda, bump) = Pubkey::find_program_address(&[b"hold"], &EXAMPLE);
+    cpi.accounts.push((pda, Account::default()));
+    cpi.extra = Some(pda);
+    assert!(cpi.run(&[6]).program_result.is_ok(), "assign to the PDA");
+    assert!(cpi.run(&write_op(1, 1, b"m")).program_result.is_err());
+    assert!(cpi.run(&[2]).program_result.is_err(), "nor close");
+    assert!(cpi
+        .run_as(pda, false, &read(12, b"gn"))
+        .program_result
+        .is_ok());
+    assert!(
+        err(&cpi.run_as(ME, true, &read(12, b"gn"))).contains("InvalidAccountData"),
+        "not held by that key"
+    );
+
+    // Done: the program signs for its PDA and hands the buffer back, and the uploader closes it.
+    cpi.extra = Some(ME);
+    let r = cpi.run_as(pda, false, &[13, bump]);
+    assert!(r.program_result.is_ok(), "{:?}", r.raw_result);
+    assert_eq!(&cpi.get(&BUFFER).data[..32], ME.as_ref());
+    let before = cpi.get(&ME).lamports;
+    assert!(cpi.run(&[2]).program_result.is_ok(), "close");
+    assert_eq!(cpi.get(&ME).lamports, before + rent, "the deposit is back");
 }
 
 #[test]

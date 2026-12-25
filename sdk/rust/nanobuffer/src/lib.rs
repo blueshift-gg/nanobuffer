@@ -1,18 +1,17 @@
-//! Read, write and close nanobuffer buffers from an on-chain program,
-//! without allocating.
+//! Read nanobuffer buffers from an on-chain program: data too big for one
+//! transaction, uploaded into an account first.
 //!
 //! A buffer is `[authority: 32][data]`. Anyone can create one, fill it, and
-//! assign it to any key without that key's signature. So the authority in a
-//! buffer says who controls it now, not who wrote it. [`read`] therefore also
-//! requires the authority to have signed the transaction: the signer chose
-//! this buffer.
+//! assign it to any key without that key's signature, so the authority says
+//! who can change the buffer now, never who wrote it. Pick the read by why
+//! your program trusts the bytes:
 //!
-//! ```ignore
-//! let data = nanobuffer::read(buffer, authority)?;
-//! ```
-//!
-//! For data from a key that doesn't sign, use your own deployment
-//! ([`sigma`]), which only one key can ever write to.
+//! | Your program trusts the bytes because | Read with |
+//! |---|---|
+//! | it verifies them itself, in this instruction (a proof, signatures over a known message, a hash it knows) | [`read_any`] |
+//! | it verifies them over several transactions, and they must not change in between | [`read_frozen`], after the uploader assigned the buffer to your program's PDA |
+//! | of who wrote them, and that key signs this transaction | [`read_signed`] |
+//! | of who wrote them, and that key doesn't sign (a keeper, a backend) | [`sigma::read`], on your own deployment |
 //!
 //! [`Write`], [`Close`] and [`Assign`] call nanobuffer by CPI, so the
 //! transaction must include the nanobuffer program.
@@ -32,51 +31,96 @@ pub const ID: Address = address!("Buffer3k6hFxooeC7KURTBGgbqxdMaFZfDtuiSpfmk1f")
 /// Bytes in front of the data in a buffer: its authority's key.
 const HEADER: usize = 32;
 
-/// The data of a buffer account, given its owner and its bytes, for programs
-/// that don't use pinocchio's `AccountView` (Anchor: `buffer.owner`,
-/// `&buffer.try_borrow_data()?`, `authority.key`).
+/// A buffer account's authority and data, given its owner and its bytes, for
+/// programs that don't use pinocchio's `AccountView` (Anchor:
+/// `parse(buffer.owner, &buffer.try_borrow_data()?)`).
 ///
-/// This proves only that `authority` controls the buffer now. Anyone can
-/// fill a buffer and assign it to `authority`, so trust the data only if
-/// `authority` signed this transaction (an Anchor `Signer`), or if your
-/// program created the buffer and recorded its address.
+/// This checks nothing about the authority: compare it yourself, as
+/// [`read_frozen`] or [`read_signed`] do, unless your program verifies the
+/// data itself.
 ///
 /// Errors: [`IllegalOwner`](ProgramError::IllegalOwner) if nanobuffer doesn't
 /// own the account, [`InvalidAccountData`](ProgramError::InvalidAccountData)
-/// if `authority` is not the buffer's authority.
-pub fn read_bytes<'a>(
+/// if it is too short to be a buffer.
+pub fn parse<'a>(
     owner: &Address,
     account_data: &'a [u8],
-    authority: &Address,
-) -> Result<&'a [u8], ProgramError> {
+) -> Result<(Address, &'a [u8]), ProgramError> {
     if owner != &ID {
         return Err(ProgramError::IllegalOwner);
     }
-    match account_data.split_at_checked(HEADER) {
-        Some((key, data)) if key == authority.as_ref() => Ok(data),
-        _ => Err(ProgramError::InvalidAccountData),
-    }
+    let (authority, data) = account_data
+        .split_first_chunk::<HEADER>()
+        .ok_or(ProgramError::InvalidAccountData)?;
+    Ok((Address::new_from_array(*authority), data))
+}
+
+/// Borrows the data of a buffer, whoever wrote it.
+///
+/// For data your program verifies in this same instruction. It proves
+/// nothing about the writer, and the buffer's authority can rewrite the
+/// bytes before your next transaction: to verify over several, use
+/// [`read_frozen`].
+///
+/// Errors: those of [`parse`]; a borrow error if the buffer is mutably
+/// borrowed.
+pub fn read_any(buffer: &AccountView) -> Result<Ref<'_, [u8]>, ProgramError> {
+    read(buffer, |_| Ok(()))
+}
+
+/// Borrows the data of a buffer that only your program can change: one whose
+/// authority is `holder`, a PDA of your program.
+///
+/// The uploader assigns the buffer to `holder`; from then on nobody can write
+/// to it or close it but your program, signing for the PDA. Anyone can assign
+/// any buffer to your PDA, so this still says nothing about who wrote the
+/// bytes: record the buffer's address at your first step, verify the bytes,
+/// and when done hand the buffer back with [`Assign`] so the uploader can
+/// close it for the deposit.
+///
+/// Errors: those of [`read_any`];
+/// [`InvalidAccountData`](ProgramError::InvalidAccountData) if `holder` is
+/// not the buffer's authority.
+pub fn read_frozen<'a>(
+    buffer: &'a AccountView,
+    holder: &Address,
+) -> Result<Ref<'a, [u8]>, ProgramError> {
+    read(buffer, |authority| {
+        if authority == holder {
+            Ok(())
+        } else {
+            Err(ProgramError::InvalidAccountData)
+        }
+    })
 }
 
 /// Borrows the data of a buffer that `authority` controls and, by signing
 /// this transaction, vouches for.
 ///
-/// Errors: those of [`read_bytes`];
+/// Without the signature the authority would prove nothing: anyone can fill
+/// a buffer and assign it to a key they don't hold. For a writer that
+/// doesn't sign, use [`sigma::read`].
+///
+/// Errors: those of [`read_frozen`];
 /// [`MissingRequiredSignature`](ProgramError::MissingRequiredSignature) if
-/// `authority` didn't sign; a borrow error if the buffer is mutably borrowed.
-/// Drop the result before a [`Write`] or [`Close`] of the same buffer.
-pub fn read<'a>(
+/// `authority` didn't sign.
+pub fn read_signed<'a>(
     buffer: &'a AccountView,
     authority: &AccountView,
 ) -> Result<Ref<'a, [u8]>, ProgramError> {
-    if !buffer.owned_by(&ID) {
-        return Err(ProgramError::IllegalOwner);
-    }
     if !authority.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
     }
+    read_frozen(buffer, authority.address())
+}
+
+/// Drop the result before a [`Write`] or [`Close`] of the same buffer.
+fn read(
+    buffer: &AccountView,
+    check: impl FnOnce(&Address) -> ProgramResult,
+) -> Result<Ref<'_, [u8]>, ProgramError> {
     let bytes = buffer.try_borrow()?;
-    read_bytes(&ID, &bytes, authority.address())?;
+    check(&parse(&buffer.owner(), &bytes)?.0)?;
     Ok(Ref::map(bytes, |bytes| &bytes[HEADER..]))
 }
 
@@ -123,7 +167,9 @@ impl Close<'_> {
     }
 }
 
-/// Hands a buffer to `new_authority`, which needn't sign.
+/// Hands a buffer to `new_authority`, which needn't sign. With your PDA as
+/// `authority` and its seeds in `invoke_signed`, this gives a buffer read
+/// with [`read_frozen`] back to its uploader.
 pub struct Assign<'a> {
     pub buffer: &'a AccountView,
     /// The current authority. Signs.

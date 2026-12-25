@@ -1,4 +1,5 @@
-//! Accepts a nanobuffer buffer of the signer that holds "gm".
+//! Accepts a buffer whose data has the sha256 given in the instruction: the
+//! shape of every program that verifies bytes too big for a transaction.
 #![no_std]
 use pinocchio::{
     entrypoint, error::ProgramError, nostd_panic_handler, AccountView, Address, ProgramResult,
@@ -7,16 +8,20 @@ use pinocchio::{
 entrypoint!(process);
 nostd_panic_handler!();
 
-pub fn process(_program_id: &Address, accounts: &mut [AccountView], _data: &[u8]) -> ProgramResult {
-    let [buffer, authority, ..] = &*accounts else {
+pub fn process(
+    _program_id: &Address,
+    accounts: &mut [AccountView],
+    expected: &[u8],
+) -> ProgramResult {
+    let [buffer, ..] = &*accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
 
-    // The signer controls the buffer and, by signing, vouches for what is in it.
-    let data = nanobuffer::read(buffer, authority)?;
+    // Anyone may have written this buffer. That is fine: the bytes are checked here.
+    let data = nanobuffer::read_any(buffer)?;
 
-    if *data != *b"gm" {
-        return Err(ProgramError::InvalidAccountData);
+    if solana_sha256_hasher::hash(&data).as_ref() != expected {
+        return Err(ProgramError::InvalidInstructionData);
     }
     Ok(())
 }
