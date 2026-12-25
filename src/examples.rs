@@ -54,50 +54,88 @@ fn account(m: &Mollusk, owner: Pubkey, data: &[u8]) -> Account {
     }
 }
 
-/// Call the example with the buffer, read-only, and `data`.
-fn call_with(m: &Mollusk, buffer: Account, data: &[u8]) -> InstructionResult {
+/// Call the example with `data`, and with the buffer and `ME` (signing or not) if there is one.
+fn call_with(m: &Mollusk, buffer: Option<Account>, signs: bool, data: &[u8]) -> InstructionResult {
+    let accounts = buffer.map_or(vec![], |b| vec![(BUFFER, b), (ME, Account::default())]);
+    let metas = accounts
+        .iter()
+        .map(|(key, _)| AccountMeta::new_readonly(*key, signs && *key == ME))
+        .collect();
+    let ix = Instruction {
+        program_id: EXAMPLE,
+        accounts: metas,
+        data: data.to_vec(),
+    };
+    m.process_instruction(&ix, &accounts)
+}
+/// Call the sigmabuffer example with the buffer, read-only.
+fn call(m: &Mollusk, buffer: Account) -> InstructionResult {
     let ix = Instruction {
         program_id: EXAMPLE,
         accounts: vec![AccountMeta::new_readonly(BUFFER, false)],
-        data: data.to_vec(),
+        data: vec![],
     };
     m.process_instruction(&ix, &[(BUFFER, buffer)])
-}
-fn call(m: &Mollusk, buffer: Account) -> InstructionResult {
-    call_with(m, buffer, &[])
 }
 fn err(r: &InstructionResult) -> String {
     format!("{:?}", r.raw_result)
 }
 
 #[test]
-fn example_accepts_a_buffer_with_the_expected_hash() {
+fn example_accepts_an_argument_inline_or_in_a_buffer() {
     let m = mollusk("nanobuffer_example");
     let proof: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
     let hash = solana_sha256_hasher::hash(&proof).to_bytes();
-    // Whoever the authority is: the bytes are what is checked.
-    let buffer = account(
-        &m,
-        NANOBUFFER,
-        &[Pubkey::new_unique().as_ref(), &proof].concat(),
-    );
-    let r = call_with(&m, buffer.clone(), &hash);
-    assert!(r.program_result.is_ok(), "{:?}", r.raw_result);
+    let buffer = account(&m, NANOBUFFER, &[ME.as_ref(), &proof].concat());
 
+    // The same handler: the bytes inline, or in a buffer its authority signs for.
+    let inline = call_with(&m, None, false, &[&hash[..], &proof].concat());
+    assert!(inline.program_result.is_ok(), "{:?}", inline.raw_result);
+    let buffered = call_with(&m, Some(buffer.clone()), true, &hash);
+    assert!(buffered.program_result.is_ok(), "{:?}", buffered.raw_result);
+    println!(
+        "CU for 5000 bytes: inline {}, buffer {}",
+        inline.compute_units_consumed, buffered.compute_units_consumed
+    );
+    // An empty argument is an argument.
+    let empty = solana_sha256_hasher::hash(&[]).to_bytes();
+    assert!(call_with(&m, None, false, &empty).program_result.is_ok());
+
+    assert!(
+        err(&call_with(&m, Some(buffer.clone()), false, &hash))
+            .contains("MissingRequiredSignature"),
+        "a buffer whose authority didn't sign"
+    );
+    assert!(
+        err(&call_with(
+            &m,
+            Some(buffer.clone()),
+            true,
+            &[&hash[..], b"x"].concat()
+        ))
+        .contains("InvalidArgument"),
+        "both supplied"
+    );
     let mut tampered = buffer.clone();
     tampered.data[32 + 4999] ^= 1;
     assert!(
-        err(&call_with(&m, tampered, &hash)).contains("InvalidInstructionData"),
+        err(&call_with(&m, Some(tampered), true, &hash)).contains("InvalidInstructionData"),
         "one bit off"
     );
     let mut foreign = buffer;
     foreign.owner = Pubkey::new_unique();
     assert!(
-        err(&call_with(&m, foreign, &hash)).contains("IllegalOwner"),
+        err(&call_with(&m, Some(foreign), true, &hash)).contains("IllegalOwner"),
         "not owned by nanobuffer"
     );
     assert!(
-        err(&call_with(&m, account(&m, NANOBUFFER, b"gm"), &hash)).contains("InvalidAccountData"),
+        err(&call_with(
+            &m,
+            Some(account(&m, NANOBUFFER, b"gm")),
+            true,
+            &hash
+        ))
+        .contains("InvalidAccountData"),
         "too short to be a buffer"
     );
 }
@@ -345,7 +383,12 @@ fn a_buffer_assigned_to_you_is_not_your_data() {
     assert!(cpi.run_as(ME, false, &op(12)).program_result.is_ok());
     // ...so read also wants ME's signature, which is ME choosing this buffer.
     assert!(err(&cpi.run_as(ME, false, &op(11))).contains("MissingRequiredSignature"));
-    assert!(cpi.run_as(ME, true, &op(11)).program_result.is_ok());
+    let (read, argument) = (cpi.run_as(ME, true, &op(11)), cpi.run_as(ME, true, &op(14)));
+    assert!(read.program_result.is_ok() && argument.program_result.is_ok());
+    println!(
+        "CU: read {}, argument {}",
+        read.compute_units_consumed, argument.compute_units_consumed
+    );
 }
 
 #[test]

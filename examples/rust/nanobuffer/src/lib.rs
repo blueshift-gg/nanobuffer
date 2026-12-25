@@ -1,5 +1,8 @@
-//! Accepts a buffer whose data has the sha256 given in the instruction: the
-//! shape of every program that verifies bytes too big for a transaction.
+//! Accepts bytes of any size whose sha256 is the first 32 bytes of the
+//! instruction data: the shape of a program that verifies a proof.
+//!
+//! Instruction data: `[sha256: 32][argument, if it fits]`.
+//! Accounts: none, or `[buffer, its authority (signer)]` when it doesn't.
 #![no_std]
 use pinocchio::{
     entrypoint, error::ProgramError, nostd_panic_handler, AccountView, Address, ProgramResult,
@@ -8,19 +11,15 @@ use pinocchio::{
 entrypoint!(process);
 nostd_panic_handler!();
 
-pub fn process(
-    _program_id: &Address,
-    accounts: &mut [AccountView],
-    expected: &[u8],
-) -> ProgramResult {
-    let [buffer, ..] = &*accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
-    };
+pub fn process(_program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+    let (expected, inline) = data
+        .split_at_checked(32)
+        .ok_or(ProgramError::InvalidInstructionData)?;
 
-    // Anyone may have written this buffer. That is fine: the bytes are checked here.
-    let data = nanobuffer::read_any(buffer)?;
+    // One line, whatever the size: inline when it fit the transaction, a buffer when it didn't.
+    let proof = nanobuffer::argument(inline, accounts)?;
 
-    if solana_sha256_hasher::hash(&data).as_ref() != expected {
+    if solana_sha256_hasher::hash(&proof).as_ref() != expected {
         return Err(ProgramError::InvalidInstructionData);
     }
     Ok(())

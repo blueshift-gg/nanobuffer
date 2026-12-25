@@ -14,7 +14,7 @@ import { AccountRole, address, createClient, createKeyPairSignerFromBytes, gener
 import { solanaRpc } from "@solana/kit-plugin-rpc";
 import { payer } from "@solana/kit-plugin-signer";
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { UploadError, findBuffers, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, publish, sendWithBuffer, type BufferAccounts, type UploadTransaction } from "../sdk/ts/index";
+import { UploadError, closeBuffers, findBuffers, getAssignInstruction, getCloseInstruction, getWriteInstruction, planUpload, planSend, publish, sendWithArgument, type Argument, type BufferAccounts, type UploadTransaction } from "../sdk/ts/index";
 import { getSigmaBufferAuthority, getSigmaBufferDeployment } from "../sdk/ts/sigma";
 
 const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8899";
@@ -83,11 +83,13 @@ describe("e2e: any client", () => {
     });
 });
 
-describe("e2e: instructions sent with a buffer", () => {
+describe("e2e: an argument of any size", () => {
     /** Where scripts/validator.sh loads examples/rust/nanobuffer. */
     const VERIFIER = address("Examp1e111111111111111111111111111111111111");
-    const verify = (buffer: BufferAccounts, hash: Uint8Array) => [{ programAddress: VERIFIER, accounts: [{ address: buffer.address, role: AccountRole.READONLY }], data: hash }];
+    /** The example's one instruction: the expected sha256, then the argument however it travels. */
+    const verify = (hash: Uint8Array) => (argument: Argument) => [{ programAddress: VERIFIER, accounts: argument.accounts, data: Uint8Array.from([...hash, ...argument.data]) }];
     const sha256 = async (bytes: Uint8Array) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
+    const bufferOf = async (data: Uint8Array) => (await planUpload(data, { authority: signer })).address;
     /** A client whose signer records how many transactions each signing call was given. */
     const counting = () => {
         const calls: number[] = [];
@@ -95,55 +97,125 @@ describe("e2e: instructions sent with a buffer", () => {
         return { calls, client: clientFor(wrapped as KeyPairSigner) };
     };
 
-    it("uploads 30,000 bytes with one signing call, has a program check them, and gets the deposit back in that transaction", async () => {
-        const proof = new Uint8Array(randomBytes(30_000));
-        const { calls, client: counted } = counting();
+    it("reaches the same handler inline when it fits and through a buffer when it doesn't", async () => {
+        const [small, large] = [new Uint8Array(randomBytes(200)), new Uint8Array(randomBytes(16_000))];
         const before = (await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value;
-        let address: Address;
-        await sendWithBuffer(counted, proof, { version: 0 }, async (buffer) => ((address = buffer.address), verify(buffer, await sha256(proof))));
-        // One call signed the create and every write; one more the transaction that verifies and closes.
-        expect(calls).toEqual([(await planUpload(proof, { authority: signer, version: 0 })).writes.length, 1]);
-        expect(await accountData(address!)).toBeNull();
+
+        // 200 bytes: one transaction, no buffer, no deposit.
+        const inline = counting();
+        await sendWithArgument(inline.client, small, verify(await sha256(small)));
+        expect(inline.calls).toEqual([1]);
+
+        // 16,000 bytes: one signing call for the upload, one for the transaction that verifies and closes.
+        const buffered = counting();
+        await sendWithArgument(buffered.client, large, { version: 0 }, verify(await sha256(large)));
+        expect(buffered.calls).toEqual([(await planUpload(large, { authority: signer, version: 0 })).writes.length, 1]);
+        expect(await accountData(await bufferOf(large))).toBeNull();
         // Only fees were spent.
         expect(before - (await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value).toBeLessThan(250_000n);
+
+        // The handler still verifies: a wrong hash is refused either way.
+        await expect(sendWithArgument(client, small, verify(new Uint8Array(32)))).rejects.toThrow();
+    });
+
+    it("is a plan the caller can carry out with any sender", async () => {
+        const [small, large] = [new Uint8Array(randomBytes(200)), new Uint8Array(randomBytes(16_000))];
+        expect((await planSend(small, { authority: signer }, verify(await sha256(small)))).upload).toBeNull();
+
+        const { upload, transaction } = await planSend(large, { authority: signer }, verify(await sha256(large)));
+        await client.sendTransaction(upload!.create);
+        await Promise.all(upload!.writes.slice(1).map((write) => client.sendTransaction(write)));
+        expect(upload!.missing((await accountData(upload!.address))!)).toEqual([]);
+        // The last transaction is the caller's to extend, simulate or hand to another sender; here, web3.js.
+        await web3Send(transaction);
+        expect(await accountData(upload!.address)).toBeNull();
     });
 
     it("keeps the buffer when the instructions fail, so the same call sends them again without uploading", async () => {
         const proof = new Uint8Array(randomBytes(30_000));
         const hash = await sha256(proof);
-        const error: UploadError = await sendWithBuffer(client, proof, (buffer) => verify(buffer, hash.map((b) => b ^ 1))).then(() => null as never, (e) => e);
+        const error: UploadError = await sendWithArgument(client, proof, verify(hash.map((b) => b ^ 1))).then(() => null as never, (e) => e);
         expect(error).toBeInstanceOf(UploadError);
-        expect(error.reason).toBe("send");
+        expect([error.reason, error.address]).toEqual(["send", await bufferOf(proof)]);
         expect(error.message).toContain("SOL");
         expect(error.cause).toBeTruthy();
         expect(await accountData(error.address)).not.toBeNull();
 
         const { calls, client: counted } = counting();
-        await sendWithBuffer(counted, proof, (buffer) => verify(buffer, hash));
+        await sendWithArgument(counted, proof, verify(hash));
         expect(calls).toEqual([1]); // nothing uploaded: only the verify-and-close transaction
         expect(await accountData(error.address)).toBeNull();
     });
 
-    it("keeps the buffer when the upload gives up, and never builds the instructions", async () => {
+    it("carries on after a run that died midway: the same call sends only what is missing", async () => {
         const bytes = new Uint8Array(randomBytes(20_000));
-        let built = 0;
-        const flaky = { read: accountData, send: (m: UploadTransaction) => (m.instructions.some((ix) => ix.programAddress === "11111111111111111111111111111111") ? web3Send(m) : Promise.reject(new Error("offline"))) };
-        const error: UploadError = await sendWithBuffer(flaky, bytes, { authority: signer.address }, () => (built++, [])).then(() => null as never, (e) => e);
-        expect([error.reason, (error.cause as Error).message, built]).toEqual(["incomplete", "offline", 0]);
+        const hash = await sha256(bytes);
+        const writes = (await planUpload(bytes, { authority: signer })).writes.length;
+        // Dies after three transactions: the create and two writes.
+        let budget = 3;
+        const dying = { read: accountData, send: (m: UploadTransaction) => (budget-- > 0 ? web3Send(m) : Promise.reject(new Error("killed"))) };
+        const error: UploadError = await sendWithArgument(dying, bytes, { authority: signer.address }, verify(hash)).then(() => null as never, (e) => e);
+        expect([error.reason, (error.cause as Error).message]).toEqual(["incomplete", "killed"]);
         expect(error.message).toContain("SOL");
         expect(await accountData(error.address)).not.toBeNull();
-        // Through send and read functions built on web3.js this time, closing included.
-        await sendWithBuffer({ read: accountData, send: web3Send }, bytes, { authority: signer.address }, () => []);
+
+        const sent: UploadTransaction[] = [];
+        await sendWithArgument({ read: accountData, send: (m) => (sent.push(m), web3Send(m)) }, bytes, { authority: signer.address }, verify(hash));
+        expect(sent.length).toBe(writes - 3 + 1); // the missing writes, then verify and close
         expect(await accountData(error.address)).toBeNull();
+    });
+
+    it("replaces what a named buffer holds when the data differs between runs, whatever its size", async () => {
+        const run = async (proof: Uint8Array, good: boolean) => {
+            const hash = await sha256(proof);
+            return sendWithArgument(client, proof, { seed: "proof" }, verify(good ? hash : new Uint8Array(32)));
+        };
+        const address = (await planUpload(new Uint8Array(1), { authority: signer, seed: "proof" })).address;
+        // A first run uploads, then its transaction fails: the buffer stays.
+        await expect(run(new Uint8Array(randomBytes(9_000)), false)).rejects.toMatchObject({ reason: "send", address });
+        expect((await accountData(address))!.length).toBe(9_032);
+        const before = (await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value;
+        // The prover is randomised: the next run has other bytes, of another size. Same name, same buffer.
+        await run(new Uint8Array(randomBytes(12_000)), true);
+        expect(await accountData(address)).toBeNull();
+        // The first run's deposit came back too.
+        expect((await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value).toBeGreaterThan(before);
+    });
+
+    it("closes the leftovers the caller picks, and reports what came back", async () => {
+        const published = await publish(client, "keep-me", new Uint8Array(randomBytes(3_000)));
+        const orphan = await sendWithArgument(client, new Uint8Array(randomBytes(9_000)), verify(new Uint8Array(32))).then(() => null as never, (e: UploadError) => e.address);
+        const open = await findBuffers(client.rpc, { authority: signer.address });
+        expect(open.map((b) => b.address)).toEqual(expect.arrayContaining([published.address, orphan]));
+
+        const leftovers = open.filter((b) => b.address !== published.address);
+        const before = (await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value;
+        const refunded = await closeBuffers(client, leftovers);
+        expect(refunded).toBe(leftovers.reduce((n, b) => n + b.deposit, 0n));
+        expect((await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value - before).toBeGreaterThan(refunded - 100_000n);
+        expect(await accountData(orphan)).toBeNull();
+        expect(await accountData(published.address)).not.toBeNull();
+        await closeBuffers(client, [{ address: published.address, deposit: 0n }]);
     });
 
     it("fails at once, with the reason, when the payer cannot fund the buffer", async () => {
         const broke = clientFor(await generateKeyPairSigner());
         const started = Date.now();
-        const error: UploadError = await sendWithBuffer(broke, new Uint8Array(20_000), () => []).then(() => null as never, (e) => e);
+        const error: UploadError = await sendWithArgument(broke, new Uint8Array(20_000), () => []).then(() => null as never, (e) => e);
         expect(error.reason).toBe("create");
         expect(error.cause).toBeTruthy();
         expect(Date.now() - started).toBeLessThan(5_000);
+    });
+
+    it("PROBE thresholds", async () => {
+        for (const version of ["legacy", 0, 1] as const) {
+            let lo = 0, hi = 4096;
+            while (lo < hi) {
+                const n = (lo + hi + 1) >> 1;
+                if ((await planSend(new Uint8Array(n), { authority: signer, version }, verify(new Uint8Array(32)))).upload) hi = n - 1; else lo = n;
+            }
+            console.log("PROBE inline up to", version, lo);
+        }
     });
 });
 

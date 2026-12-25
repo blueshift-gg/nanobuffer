@@ -1,4 +1,4 @@
-//! Read nanobuffer buffers from an on-chain program.
+//! Write your program as if transactions had no size limit.
 //!
 //! A program has two inputs: instruction data, which one transaction limits,
 //! and accounts. A buffer is an account used as input: an argument that
@@ -6,20 +6,22 @@
 //! read.
 //!
 //! ```ignore
-//! // The big argument, written by this transaction's signer.
-//! let proof = nanobuffer::read(buffer, signer)?;
+//! // An argument of any size: inline when it fits, in a buffer when it doesn't.
+//! let proof = nanobuffer::argument(inline, accounts)?;
 //! // Data published by the one key that can write to your own deployment.
 //! let table = nanobuffer::sigma::read(buffer, &MY_SIGMABUFFER)?;
 //! ```
 //!
 //! A buffer is `[authority: 32][data]`. Anyone can create one, fill it, and
 //! assign it to any key without that key's signature, so the authority says
-//! who can change the buffer now, never who wrote it. That is why [`read`]
-//! wants the authority's signature, as instruction data has its signers'.
-//! The other reads, by why your program trusts the bytes:
+//! who can change the buffer now, never who wrote it. That is why [`read`],
+//! and [`argument`] through it, want the authority's signature, as
+//! instruction data has its signers'. The reads, by why your program trusts
+//! the bytes:
 //!
 //! | Your program trusts the bytes because | Read with |
 //! |---|---|
+//! | they are an argument: inline, or in a buffer whose authority signs | [`argument`] |
 //! | their authority signs this transaction | [`read`] |
 //! | it verifies them itself, in this instruction (a proof, a hash it knows) | [`read_any`] |
 //! | it verifies them over several transactions, and they must not change in between | [`read_frozen`], after the uploader assigned the buffer to your program's PDA |
@@ -124,6 +126,45 @@ pub fn read<'a>(
         return Err(ProgramError::MissingRequiredSignature);
     }
     read_frozen(buffer, authority.address())
+}
+
+/// An argument of any size, however it reached the program. Derefs to its bytes.
+pub enum Argument<'a> {
+    /// It fit the transaction: the bytes are in the instruction data.
+    Inline(&'a [u8]),
+    /// It didn't: the bytes are in a buffer whose authority signed.
+    Buffer(Ref<'a, [u8]>),
+}
+
+impl core::ops::Deref for Argument<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Inline(bytes) => bytes,
+            Self::Buffer(bytes) => bytes,
+        }
+    }
+}
+
+/// The argument a client sent with `sendWithArgument`: `inline` is the rest
+/// of your instruction data, `accounts` the accounts after your own.
+///
+/// With no accounts, the argument is `inline`, which may be empty. With
+/// exactly `[buffer, authority]` and nothing inline, it is the buffer's
+/// data, read as [`read`] does. Either way the bytes come from this
+/// transaction's signers.
+///
+/// Errors: [`InvalidArgument`](ProgramError::InvalidArgument) for any other
+/// shape, so nobody can supply both; otherwise those of [`read`].
+pub fn argument<'a>(
+    inline: &'a [u8],
+    accounts: &'a [AccountView],
+) -> Result<Argument<'a>, ProgramError> {
+    match accounts {
+        [] => Ok(Argument::Inline(inline)),
+        [buffer, authority] if inline.is_empty() => read(buffer, authority).map(Argument::Buffer),
+        _ => Err(ProgramError::InvalidArgument),
+    }
 }
 
 /// Drop the result before a [`Write`] or [`Close`] of the same buffer.

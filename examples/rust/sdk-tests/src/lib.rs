@@ -9,6 +9,7 @@
 //!   9 sigma read: data == [expected]   10 read_any: data == [expected]
 //!   11 read by account 1: data == [expected]
 //!   12 read_frozen under this program's PDA (account 1): data == [expected]
+//!   14 argument from [buffer, account 1]: data == [expected]
 //!   13 [bump]: assign the buffer from the PDA (account 1) to account 3
 #![no_std]
 use nanobuffer::{sigma, Assign, Close, Write};
@@ -67,12 +68,25 @@ pub fn process(_program_id: &Address, accounts: &mut [AccountView], data: &[u8])
         }
         9 => expect(&sigma::read(buffer, program)?, rest),
         10 => expect(&nanobuffer::read_any(buffer)?, rest),
-        11 => expect(&nanobuffer::read(buffer, authority)?, rest),
-        12 => expect(&nanobuffer::read_frozen(buffer, authority.address())?, rest),
+        11 => {
+            let signer = authority;
+            let proof = nanobuffer::read(buffer, signer)?;
+            expect(&proof, rest)
+        }
+        12 => {
+            let holder = authority;
+            let proof = nanobuffer::read_frozen(buffer, holder.address())?;
+            expect(&proof, rest)
+        }
         13 => {
-            let new_authority = accounts.get(3).ok_or(ProgramError::NotEnoughAccountKeys)?;
-            let seeds = [Seed::from(b"hold".as_slice()), Seed::from(rest)];
-            Assign { buffer, authority, new_authority }.invoke_signed(&[Signer::from(&seeds)])
+            let uploader = accounts.get(3).ok_or(ProgramError::NotEnoughAccountKeys)?;
+            let (holder, bump) = (authority, rest);
+            let seeds = [Seed::from(b"hold".as_slice()), Seed::from(bump)];
+            Assign { buffer, authority: holder, new_authority: uploader }.invoke_signed(&[Signer::from(&seeds)])
+        }
+        14 => {
+            let proof = nanobuffer::argument(&[], &accounts[..2])?;
+            expect(&proof, rest)
         }
         _ => Err(ProgramError::InvalidInstructionData),
     };

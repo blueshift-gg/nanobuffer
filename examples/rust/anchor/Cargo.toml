@@ -1,0 +1,17 @@
+# An Anchor program reading a buffer. Its own workspace: Anchor's dependency
+# tree stays out of the pinocchio examples.
+[package]
+name = "anchor-example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+anchor-lang = "1.2.2"
+solana-sha256-hasher = "3"
+nanobuffer = { path = "../../../sdk/rust/nanobuffer" }
+
+[workspace]
