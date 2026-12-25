@@ -1,7 +1,7 @@
 // The same job as send.ts, one layer down: get the transactions and send them yourself.
 //   SIGNER=key.json RPC_URL=http://127.0.0.1:8899 npx vite-node examples/ts/plan.ts <file>
 import { readFileSync } from "node:fs";
-import { address, createClient } from "@solana/kit";
+import { address, createClient, fetchEncodedAccount } from "@solana/kit";
 import { solanaRpc } from "@solana/kit-plugin-rpc";
 import { signerFromFile } from "@solana/kit-plugin-signer";
 import { planSend } from "@blueshift-gg/nanobuffer";
@@ -18,8 +18,15 @@ const { upload, transaction } = await planSend(proof, { authority: client.payer 
 ]);
 if (upload) {
     console.log("buffer", upload.address, "deposit", upload.deposit);
-    await client.sendTransaction(upload.create); // the create carries the first write
-    await Promise.all(upload.writes.slice(1).map((write) => client.sendTransaction(write)));
+    const read = async () => {
+        const account = await fetchEncodedAccount(client.rpc, upload.address);
+        return account.exists ? account.data : null;
+    };
+    // Whatever is there, send what is still needed. A first run and a resume are the same loop.
+    for (let todo; (todo = upload.next(await read())).length; ) {
+        await client.sendTransaction(todo[0]!); // the first goes alone: it may be the create
+        await Promise.allSettled(todo.slice(1).map((write) => client.sendTransaction(write)));
+    }
 }
 // Yours to extend, simulate or hand to another sender. After an upload it also closes the buffer.
 await client.sendTransaction(transaction);

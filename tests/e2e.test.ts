@@ -10,7 +10,7 @@
 import { readFileSync } from "fs";
 import { randomBytes } from "crypto";
 import { describe, expect, it } from "vitest";
-import { AccountRole, address, createClient, createKeyPairSignerFromBytes, generateKeyPairSigner, getAddressDecoder, getTransactionMessageComputeUnitLimit, type Address, type KeyPairSigner } from "@solana/kit";
+import { AccountRole, SOLANA_ERROR__INSTRUCTION_ERROR__INVALID_INSTRUCTION_DATA, address, createClient, createKeyPairSignerFromBytes, generateKeyPairSigner, getAddressDecoder, getTransactionMessageComputeUnitLimit, type Address, type KeyPairSigner } from "@solana/kit";
 import { solanaRpc } from "@solana/kit-plugin-rpc";
 import { payer } from "@solana/kit-plugin-signer";
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
@@ -151,20 +151,22 @@ describe("e2e: an argument of any size", () => {
         expect(await accountData(upload!.address)).toBeNull();
     });
 
-    it("keeps the buffer when the instructions fail, so the same call sends them again without uploading", async () => {
+    /** A transport that dies after `budget` transactions. */
+    const dying = (budget: number) => ({ read: accountData, send: (m: UploadTransaction) => (budget-- > 0 ? web3Send(m) : Promise.reject(new Error("killed"))) });
+    const balance = async () => (await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value;
+
+    it("closes the buffer and refunds when the instructions fail, and throws their error as it is", async () => {
         const proof = new Uint8Array(randomBytes(30_000));
         const hash = await sha256(proof);
-        const error: UploadError = await sendWithArgument(client, proof, verify(hash.map((b) => b ^ 1))).then(() => null as never, (e) => e);
-        expect(error).toBeInstanceOf(UploadError);
-        expect([error.reason, error.address]).toEqual(["send", await bufferOf(proof)]);
-        expect(error.message).toContain("SOL");
-        expect(error.cause).toBeTruthy();
-        expect(await accountData(error.address)).not.toBeNull();
-
-        const { calls, client: counted } = counting();
-        await sendWithArgument(counted, proof, verify(hash));
-        expect(calls).toEqual([1]); // nothing uploaded: only the verify-and-close transaction
-        expect(await accountData(error.address)).toBeNull();
+        const before = await balance();
+        const error = await sendWithArgument(client, proof, verify(hash.map((b) => b ^ 1))).then(() => null as never, (e) => e);
+        expect(error).not.toBeInstanceOf(UploadError);
+        // The verifier's own error: instruction 0 failed with invalid instruction data.
+        expect(JSON.stringify(error.cause?.context ?? error.context)).toBe(`{"__code":${SOLANA_ERROR__INSTRUCTION_ERROR__INVALID_INSTRUCTION_DATA},"index":0}`);
+        expect(await accountData(await bufferOf(proof))).toBeNull();
+        // Only fees were spent: the deposit (0.2 SOL) is back.
+        expect(before - (await balance())).toBeLessThan(1_000_000n);
+        await sendWithArgument(client, proof, verify(hash));
     });
 
     it("carries on after a run that died midway: the same call sends only what is missing", async () => {
@@ -172,9 +174,7 @@ describe("e2e: an argument of any size", () => {
         const hash = await sha256(bytes);
         const writes = (await planUpload(bytes, { authority: signer })).writes.length;
         // Dies after three transactions: the create and two writes.
-        let budget = 3;
-        const dying = { read: accountData, send: (m: UploadTransaction) => (budget-- > 0 ? web3Send(m) : Promise.reject(new Error("killed"))) };
-        const error: UploadError = await sendWithArgument(dying, bytes, { authority: signer.address }, verify(hash)).then(() => null as never, (e) => e);
+        const error: UploadError = await sendWithArgument(dying(3), bytes, { authority: signer.address }, verify(hash)).then(() => null as never, (e) => e);
         expect([error.reason, (error.cause as Error).message]).toEqual(["incomplete", "killed"]);
         expect(error.message).toContain("SOL");
         expect(await accountData(error.address)).not.toBeNull();
@@ -191,20 +191,21 @@ describe("e2e: an argument of any size", () => {
             return sendWithArgument(client, proof, { seed: "proof" }, verify(good ? hash : new Uint8Array(32)));
         };
         const address = (await planUpload(new Uint8Array(1), { authority: signer, seed: "proof" })).address;
-        // A first run uploads, then its transaction fails: the buffer stays.
-        await expect(run(new Uint8Array(randomBytes(9_000)), false)).rejects.toMatchObject({ reason: "send", address });
+        // A first run dies midway: the buffer stays, half written.
+        const first = new Uint8Array(randomBytes(9_000));
+        await expect(sendWithArgument(dying(2), first, { authority: signer.address, seed: "proof" }, verify(await sha256(first)))).rejects.toMatchObject({ reason: "incomplete", address });
         expect((await accountData(address))!.length).toBe(9_032);
-        const before = (await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value;
+        const before = await balance();
         // The prover is randomised: the next run has other bytes, of another size. Same name, same buffer.
         await run(new Uint8Array(randomBytes(12_000)), true);
         expect(await accountData(address)).toBeNull();
         // The first run's deposit came back too.
-        expect((await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value).toBeGreaterThan(before);
+        expect(await balance()).toBeGreaterThan(before);
     });
 
     it("closes the leftovers the caller picks, and reports what came back", async () => {
         const published = await publish(client, "keep-me", new Uint8Array(randomBytes(3_000)));
-        const orphan = await sendWithArgument(client, new Uint8Array(randomBytes(9_000)), verify(new Uint8Array(32))).then(() => null as never, (e: UploadError) => e.address);
+        const orphan = await sendWithArgument(dying(2), new Uint8Array(randomBytes(9_000)), { authority: signer.address }, verify(new Uint8Array(32))).then(() => null as never, (e: UploadError) => e.address);
         const open = await findBuffers(client.rpc, { authority: signer.address });
         expect(open.map((b) => b.address)).toEqual(expect.arrayContaining([published.address, orphan]));
 
@@ -356,11 +357,22 @@ describe("e2e: an interrupted upload", () => {
         expect(await accountData(plan.address)).toBeNull();
     });
 
-    it("refuses data of another size under the same name, naming it", async () => {
+    it("replaces data of another size under the same name: closed, refunded, created again at the same address", async () => {
         const first = (await publish(client, "same-name", new Uint8Array(randomBytes(500)))).address;
-        const error: UploadError = await publish(client, "same-name", new Uint8Array(randomBytes(600))).then(() => null as never, (e) => e);
-        expect([error.reason, error.address]).toEqual(["size", first]);
+        const data = new Uint8Array(randomBytes(600));
+        expect((await publish(client, "same-name", data)).address).toBe(first);
+        expect(Buffer.from((await accountData(first))!.subarray(32)).equals(Buffer.from(data))).toBe(true);
         await client.sendTransaction(getCloseInstruction({ address: first, authority: signer }));
+    });
+
+    it("stops and says so when the buffer was handed to someone else", async () => {
+        const data = new Uint8Array(randomBytes(3_000));
+        const name = randomBytes(8).toString("hex"); // it can't be closed afterwards, so each run needs its own
+        const buffer = await publish(client, name, data);
+        const other = await generateKeyPairSigner();
+        await client.sendTransaction(getAssignInstruction({ ...buffer, newAuthority: other.address }));
+        data[0]! ^= 1;
+        await expect(publish(client, name, data)).rejects.toMatchObject({ reason: "incomplete", address: buffer.address });
     });
 });
 

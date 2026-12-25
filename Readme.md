@@ -118,14 +118,16 @@ There are three layers, and each is the one above with a step handed to you:
 
 Everything that can be checked is checked before anything is spent: the final transaction is built first and must fit, the program must be on the cluster, and a payer that cannot cover the deposit and fees is told how much is missing.
 
-After that, the only recovery you need is to run the same call again. The buffer's address comes from the authority and the data's sha256, so the call finds the buffer, uploads only what is missing, and sends the transaction. If your data differs from run to run (a randomised proof), pass `seed` to name the buffer: a rerun then replaces what it holds. Until the transaction lands the buffer holds its deposit, and the `UploadError` says so:
+After that, the only recovery you need is to run the same call again. The call is one loop: read the account, send what is still needed, read again. So a first run, a retry and a resume after a crash are the same thing. The buffer's address comes from the authority and the data's sha256, so a rerun finds the buffer and uploads only what is missing. If your data differs from run to run (a randomised proof), pass `seed` to name the buffer: a rerun then replaces what it holds.
+
+If your own instructions fail, the buffer is closed, the deposit comes back, and their error is thrown as it is. If the upload itself gives up, the buffer keeps its deposit and the `UploadError` says so:
 
 | `reason` | What happened | `cause` |
 |---|---|---|
 | `create` | the buffer wasn't created; nothing is held | the transaction's error, or the wallet's refusal |
 | `incomplete` | chunks are missing, and three batches in a row landed nothing | the last error |
-| `send` | the data is uploaded, but your transaction failed | its error |
-| `size` | an account of another size is at that address | |
+| `send` | your transaction failed, and so did closing the buffer | your transaction's error |
+| `size` | an account of another size is at that address and couldn't be closed | the last error |
 
 `error.address` is the buffer. A transaction that closes a buffer can land only once, so rerunning a call that failed cannot run your instructions twice. If only the reply was lost and the buffer is gone, the call resolves to `undefined` instead of failing. Two limits:
 
@@ -147,7 +149,7 @@ Publishing the changed table again sends one transaction. Two things to know:
 - Only one transaction is atomic. An update of several chunks can be read half done.
 - Nothing orders writes. One that lands late overwrites a newer one.
 
-The data's size is fixed when the account is created; `publish` with another size fails with reason `size`. You can also patch bytes yourself:
+An account's size is fixed when it is created. Publishing data of another size closes the account and creates it again at the same address, so for a moment it doesn't exist. You can also patch bytes yourself:
 
 ```ts
 await client.sendTransaction([getWriteInstruction({ ...buffer, offset: 0, bytes: new Uint8Array([7]) })]);
@@ -198,15 +200,20 @@ const transport: Transport = {
 
 `planSend` returns what `sendWithArgument` would do: the upload, or `null` when the argument fits, and the final transaction. Each is a Kit transaction message, so you can add instructions, simulate, or hand it to a sponsor or a multisig.
 
+`upload.next(accountData)` is the decision the one-call functions loop over: given what the account holds now, the transactions still needed. No account: the create and the writes. Partly filled: the writes still missing. Another size: the close. Complete: none.
+
 ```ts
-if (upload) {
-    await client.sendTransaction(upload.create); // the create carries the first write
-    await Promise.all(upload.writes.slice(1).map((write) => client.sendTransaction(write)));
-}
+    for (let todo; (todo = upload.next(await read())).length; ) {
+        await client.sendTransaction(todo[0]!); // the first goes alone: it may be the create
+        await Promise.allSettled(todo.slice(1).map((write) => client.sendTransaction(write)));
+    }
+```
+
+```ts
 await client.sendTransaction(transaction);
 ```
 
-`planUpload(data, options)` is the upload alone, which is what `publish` carries out: `address`, `deposit`, `create`, `writes[]` and `missing(accountData)`. Never send a nanobuffer create without a write in the same transaction. `NANOBUFFER_ERRORS` turns a custom error code into a message.
+`planUpload(data, options)` is the upload alone, which is what `publish` carries out: `address`, `deposit`, `create`, `writes[]`, `close`, `missing(accountData)` and `next(accountData)`. Never send a nanobuffer create without a write in the same transaction. `NANOBUFFER_ERRORS` turns a custom error code into a message.
 
 ## Your own sigmabuffer
 
