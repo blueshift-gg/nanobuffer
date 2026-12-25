@@ -1,0 +1,224 @@
+{
+  "kind": "rootNode",
+  "standard": "codama",
+  "version": "1.9.2",
+  "program": {
+    "kind": "programNode",
+    "name": "nanobuffer",
+    "publicKey": "Buffer3k6hFxooeC7KURTBGgbqxdMaFZfDtuiSpfmk1f",
+    "version": "0.0.1",
+    "docs": [
+      "Parallel data buffers. A buffer is [authority: 32][data]. Instructions are told apart by the length of their data:",
+      "empty is Close, 1 to 3 bytes is Assign, anything longer is Write. There is no Initialize: the first Write to a zeroed buffer claims it for the signer."
+    ],
+    "accounts": [
+      {
+        "kind": "accountNode",
+        "name": "buffer",
+        "docs": [
+          "A buffer: who can change or close it, then the data. The authority is not who wrote the bytes."
+        ],
+        "data": {
+          "kind": "structTypeNode",
+          "fields": [
+            {
+              "kind": "structFieldTypeNode",
+              "name": "authority",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "data",
+              "type": {
+                "kind": "bytesTypeNode"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "instructions": [
+      {
+        "kind": "instructionNode",
+        "name": "close",
+        "docs": [
+          "Closes the buffer and sends all its lamports to the authority."
+        ],
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "buffer",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "authority",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "The buffer's authority; receives the lamports."
+            ]
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "sizeDiscriminatorNode",
+            "size": 0
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "assign",
+        "docs": [
+          "Hands the buffer to a new authority, which needn't sign. Data is 1 to 3 bytes; the content is ignored."
+        ],
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "buffer",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "authority",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "The buffer's current authority."
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "newAuthority",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "The new authority. The zero key is rejected."
+            ]
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "padding",
+            "defaultValueStrategy": "omitted",
+            "docs": [
+              "Any byte: Assign is recognised by its 1-byte data."
+            ],
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 0
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "sizeDiscriminatorNode",
+            "size": 1
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "name": "write",
+        "docs": [
+          "Writes bytes into the account. The tag, after the bytes, is the absolute offset in the account and must be at least 32, past the authority.",
+          "The first Write to a zeroed buffer claims it: the signer becomes its authority. Create the account and send that Write in one transaction."
+        ],
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "buffer",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "authority",
+            "isWritable": true,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": [
+              "The buffer's authority, or on a zeroed buffer, who claims it."
+            ]
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "bytes",
+            "docs": [
+              "The bytes to write."
+            ],
+            "type": {
+              "kind": "bytesTypeNode"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "tag",
+            "docs": [
+              "Absolute offset in the account, at least 32."
+            ],
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u32",
+              "endian": "le"
+            }
+          }
+        ]
+      }
+    ],
+    "errors": [
+      {
+        "kind": "errorNode",
+        "name": "authorityNotWritableSigner",
+        "code": 1,
+        "message": "authority is not a writable signer"
+      },
+      {
+        "kind": "errorNode",
+        "name": "wrongAuthority",
+        "code": 2,
+        "message": "signer is not the buffer authority"
+      },
+      {
+        "kind": "errorNode",
+        "name": "missingNewAuthority",
+        "code": 3,
+        "message": "Assign: no new authority account"
+      },
+      {
+        "kind": "errorNode",
+        "name": "outOfBounds",
+        "code": 4,
+        "message": "write is outside the buffer's data"
+      },
+      {
+        "kind": "errorNode",
+        "name": "zeroNewAuthority",
+        "code": 5,
+        "message": "Assign: new authority is the zero key"
+      }
+    ]
+  }
+}

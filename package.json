@@ -2,7 +2,7 @@
     "name": "nanobuffer",
     "version": "2.0.0",
     "type": "module",
-    "author": "Dean 利迪恩 <@deanmlittle>",
+    "author": "Dean \u5229\u8fea\u6069 <@deanmlittle>",
     "license": "MIT",
     "scripts": {
         "build": "sbpf build",
@@ -16,7 +16,8 @@
         "finalize": "solana program set-upgrade-authority deploy/nanobuffer-keypair.json --final",
         "close": "solana program close --buffers --authority ./deploy/nanobuffer-keypair.json -u localhost",
         "build:sigma-template": "node scripts/sigma-template.mjs",
-        "build:sdk": "node scripts/build-sdk.mjs"
+        "build:sdk": "node scripts/build-sdk.mjs",
+        "idl": "node scripts/idl.mjs"
     },
     "devDependencies": {
         "@solana/kit": "^8.7.0",
@@ -24,6 +25,7 @@
         "@solana/kit-plugin-signer": "0.24.0",
         "@solana/web3.js": "^3.2.1",
         "@types/node": "^26.6.12",
+        "codama": "1.11.1",
         "typescript": "^7.1.2",
         "vite": "^8.4.6",
         "vitest": "^5.1.2"

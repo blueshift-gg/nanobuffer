@@ -71,6 +71,10 @@ jobs:
       - run: yarn typecheck
       - run: yarn test
       - run: node scripts/check-docs.mjs
+      - name: idl/nanobuffer.json is what scripts/idl.mjs writes
+        run: |
+          yarn idl
+          git diff --exit-code -- idl/
       - run: yarn build:sdk
       - name: Packages are publishable
         run: |

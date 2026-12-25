@@ -90,7 +90,7 @@ A `SigmaBuffer` client has the same calls as `NanoBuffer` (`write`, `close`, `re
 
 ## The programs
 
-Hand-written sBPF assembly. They need [SIMD-0321](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0321-vm-r2-instruction-data-pointer.md) and [SIMD-0449](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0449-direct-account-pointers-in-program-input.md). Design and security review: [AUDIT.md](AUDIT.md).
+Hand-written sBPF assembly. nanobuffer's [Codama](https://github.com/codama-idl/codama) IDL is [`idl/nanobuffer.json`](idl/nanobuffer.json), published on mainnet and devnet with the [Program Metadata](https://github.com/solana-program/program-metadata) program (seed `idl`). They need [SIMD-0321](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0321-vm-r2-instruction-data-pointer.md) and [SIMD-0449](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0449-direct-account-pointers-in-program-input.md). Design and security review: [AUDIT.md](AUDIT.md).
 
 **nanobuffer.** Accounts: `buffer` (writable), `authority` (writable signer), `new authority` (Assign only). Data layout: `[authority: 32][payload]`. Instructions are told apart by the length of their data:
 
