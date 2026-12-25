@@ -5,7 +5,7 @@ Write your Solana program as if transactions had no size limit.
 A transaction carries about 1 KB of instruction data (4 KB with version 1). An account holds 10 MB. nanobuffer puts your data in an account when it doesn't fit, and your program reads it with one line either way.
 
 ```ts
-const nano = new NanoBuffer({ rpc, unitPrice: 1_000 }); // priority fee, in micro-lamports per compute unit; omit for none
+const nano = new NanoBuffer({ rpc });
 
 await nano
     .write(proof, (data) => [
@@ -78,7 +78,7 @@ let table = SigmaBuffer::from_account_view(buffer, &MY_SIGMABUFFER)?;
 
 ```ts
 const rpc = createSolanaRpc(process.env.RPC_URL ?? "https://api.devnet.solana.com");
-const nano = new NanoBuffer({ rpc, unitPrice: 1_000 });
+const nano = new NanoBuffer({ rpc });
 ```
 
 Every call returns an operation. `.send([signer])` carries it out and resolves once confirmed; the other method takes it apart for your own transaction. The first signer is the buffer's authority and the last one pays; one signer does both.
@@ -92,7 +92,7 @@ Every call returns an operation. `.send([signer])` carries it out and resolves o
 | `nano.read(address)` | the data, or `null` (no `.send`) | |
 | `nano.list(authority)` | what the key has open, with deposits (no `.send`) | |
 
-Options: `rpc`, `unitPrice`, `version` (`1` by default; `0` for 1232-byte transactions and wallets that can't sign version 1) and `concurrency` (10). `nano.options` is public, so you can follow the fee market.
+Options: `rpc`, `version` (`1` by default; `0` for 1232-byte transactions and wallets that can't sign version 1) and `concurrency` (10).
 
 ### Publishing
 

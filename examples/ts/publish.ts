@@ -6,7 +6,7 @@ import { BufferError, NanoBuffer } from "@blueshift-gg/nanobuffer";
 
 const rpc = createSolanaRpc(process.env.RPC_URL ?? "https://api.devnet.solana.com");
 const signer = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(process.env.SIGNER!, "utf8"))));
-const nano = new NanoBuffer({ rpc, unitPrice: 1_000 });
+const nano = new NanoBuffer({ rpc });
 const table = readFileSync(process.argv[2]!);
 
 // No callback: the buffer stays open. Its address depends only on the signer and the seed.

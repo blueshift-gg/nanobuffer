@@ -77,10 +77,10 @@ describe("nanobuffer SDK", () => {
     });
 
     for (const program of [undefined, sigma])
-        for (const [version, computeUnitPrice] of [[0, undefined], [0, 5_000n], [1, undefined], [1, 5_000n]] as [0 | 1, bigint | undefined][]) {
-            it(`${program ? "sigmabuffer" : "nanobuffer"}: fills ${version} transactions (price ${computeUnitPrice ?? "none"}) to the byte, as Kit and web3.js v3 serialize them`, async () => {
+        for (const version of [0, 1] as const) {
+            it(`${program ? "sigmabuffer" : "nanobuffer"}: fills ${version} transactions to the byte, as Kit and web3.js v3 serialize them`, async () => {
                 const data = new Uint8Array(randomBytes(30_000));
-                const plan = await planWrite(data, { authority, program, version, computeUnitPrice });
+                const plan = await planWrite(data, { authority, program, version });
                 for (const m of [plan.create, ...plan.writes.slice(0, -1)]) {
                     expect(getTransactionMessageSize(m)).to.equal(kitSize(m));
                     expect(web3Size(m)).to.equal(kitSize(m));

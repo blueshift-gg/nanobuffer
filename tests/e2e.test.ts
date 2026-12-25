@@ -58,7 +58,7 @@ for (const [label, base] of [["nanobuffer", nano], ["sigmabuffer", sigma]] as co
     describe.each([1, 0] as const)(`e2e (${label}, version %s)`, (version) => {
         it("writes with an RPC, consumes exactly the compute it asked for, and closes with web3.js", async () => {
             const { program } = base;
-            const buffers = label === "nanobuffer" ? new NanoBuffer({ rpc, version, unitPrice: 1_000 }) : new SigmaBuffer(program, { rpc, version, unitPrice: 1_000 });
+            const buffers = label === "nanobuffer" ? new NanoBuffer({ rpc, version }) : new SigmaBuffer(program, { rpc, version });
             const data = new Uint8Array(randomBytes(100_000));
             const buffer = (await buffers.write(data, { seed: "kit" }).send([signer])).address;
 
@@ -69,7 +69,7 @@ for (const [label, base] of [["nanobuffer", nano], ["sigmabuffer", sigma]] as co
             if (header) expect(getAddressDecoder().decode(onChain.subarray(0, 32))).toBe(signer.address);
 
             // Sending a write again is harmless, and shows its limit is what it consumes.
-            const plan = await planWrite(data, { program, version, computeUnitPrice: 1_000n, seed: "kit", authority: signer });
+            const plan = await planWrite(data, { program, version, seed: "kit", authority: signer });
             expect(plan.address).toBe(buffer);
             expect(plan.deposit).toBe(await rpc.getMinimumBalanceForRentExemption(BigInt(onChain.length)).send());
             const signature = await web3Send(plan.writes[1]!);

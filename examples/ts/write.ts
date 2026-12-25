@@ -9,7 +9,7 @@ const VERIFIER = address(process.env.VERIFIER ?? "Examp1e11111111111111111111111
 
 const rpc = createSolanaRpc(process.env.RPC_URL ?? "https://api.devnet.solana.com");
 const signer = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(process.env.SIGNER!, "utf8"))));
-const nano = new NanoBuffer({ rpc, unitPrice: 1_000 });
+const nano = new NanoBuffer({ rpc });
 
 const proof = readFileSync(process.argv[2]!);
 const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", proof));

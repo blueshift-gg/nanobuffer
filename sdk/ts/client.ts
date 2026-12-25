@@ -15,11 +15,9 @@ import {
     getTransactionMessageSize,
     getTransactionMessageSizeLimit,
     setTransactionMessageComputeUnitLimit,
-    setTransactionMessageComputeUnitPrice,
     setTransactionMessageFeePayer,
     setTransactionMessageFeePayerSigner,
     setTransactionMessageLoadedAccountsDataSizeLimit,
-    setTransactionMessagePriorityFeeLamports,
     AccountRole,
     type AccountMeta,
     type AccountSignerMeta,
@@ -60,8 +58,6 @@ export interface PlanOptions {
     seed?: string;
     /** `1` (default) for 4096-byte transactions; `0` for 1232-byte ones. */
     version?: 0 | 1;
-    /** Priority fee in micro-lamports per compute unit. Default: none. */
-    computeUnitPrice?: bigint;
 }
 
 export interface BufferPlan {
@@ -157,7 +153,7 @@ export async function planWrite(data: Uint8Array, options: PlanOptions): Promise
     const header = headerSize(program);
     const size = header + data.length;
     if (size > MAX_ACCOUNT_SIZE) throw new RangeError(`the buffer would exceed ${MAX_ACCOUNT_SIZE} bytes`);
-    const { authority, version = 1, computeUnitPrice: price } = options;
+    const { authority, version = 1 } = options;
     const payer = options.payer ?? authority;
     const seed = options.seed ?? Array.from(await sha256(data), (b) => SEED_ALPHABET[b % SEED_ALPHABET.length]).slice(0, 12).join("");
     const address = await createAddressWithSeed({ baseAddress: toAddress(authority), programAddress: program, seed });
@@ -169,13 +165,10 @@ export async function planWrite(data: Uint8Array, options: PlanOptions): Promise
         const base = appendTransactionMessageInstructions(instructions, createTransactionMessage({ version }) as TransactionMessage);
         const m = withFeePayer(payer, base);
         if (m.version === 1) {
-            const limited = setTransactionMessageLoadedAccountsDataSizeLimit(loaded, setTransactionMessageComputeUnitLimit(units, m));
-            return price ? setTransactionMessagePriorityFeeLamports((BigInt(units) * price + 999_999n) / 1_000_000n, limited) : limited;
+            return setTransactionMessageLoadedAccountsDataSizeLimit(loaded, setTransactionMessageComputeUnitLimit(units, m));
         }
-        // Each Compute Budget instruction costs compute too.
-        const total = units + (price ? 3 : 2) * BUILTIN_UNITS;
-        const limited = setTransactionMessageLoadedAccountsDataSizeLimit(loaded, setTransactionMessageComputeUnitLimit(total, m));
-        return price ? setTransactionMessageComputeUnitPrice(price, limited) : limited;
+        // Each of the two Compute Budget instructions costs compute too.
+        return setTransactionMessageLoadedAccountsDataSizeLimit(loaded, setTransactionMessageComputeUnitLimit(units + 2 * BUILTIN_UNITS, m));
     };
     const write = (offset: number, bytes: Uint8Array) => getWriteInstruction({ address, authority, program, offset, bytes });
     const createMessage = (bytes: Uint8Array) =>
@@ -234,14 +227,12 @@ export interface Transport {
     read(address: Address): Promise<Uint8Array | null>;
 }
 
-/** How a client sends. Public on the client, so a caller can follow the fee market. */
+/** How a client sends. */
 export interface BufferOptions {
     /** A Kit RPC. The client signs with the signers you pass to `send`, sends, and waits for confirmation. */
     rpc?: BufferRpc;
     /** In place of `rpc`. It signs too, so `send` takes addresses. */
     transport?: Transport;
-    /** Priority fee, in micro-lamports per compute unit. Omit for none. */
-    unitPrice?: number | bigint;
     /** `1` (default) for 4096-byte transactions; `0` for 1232-byte ones. */
     version?: 0 | 1;
     /** Most transactions being sent at once. Default 10. */
@@ -499,8 +490,8 @@ export class Write<T> {
             const inline = client.message(payer, await build({ bytes: data, accounts: [] }));
             if (getTransactionMessageSize(inline) <= getTransactionMessageSizeLimit(inline)) return { plan: null, last: inline };
         }
-        const { version, unitPrice } = client.options;
-        const plan = await planWrite(data, { authority, payer, program: client.program, seed: this.options.seed, version, computeUnitPrice: unitPrice === undefined ? undefined : BigInt(unitPrice) });
+        const { version } = client.options;
+        const plan = await planWrite(data, { authority, payer, program: client.program, seed: this.options.seed, version });
         if (!build) return { plan, last: null };
         const close = getCloseInstruction({ address: plan.address, authority, program: client.program });
         const last = client.message(payer, [...(await build({ bytes: new Uint8Array(), accounts: [{ address: plan.address, role: AccountRole.READONLY }] })), close]);

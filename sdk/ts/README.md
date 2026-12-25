@@ -3,7 +3,7 @@
 Write data of any size where a Solana program can read it.
 
 ```ts
-const nano = new NanoBuffer({ rpc, unitPrice: 1_000 });
+const nano = new NanoBuffer({ rpc });
 
 await nano
     .write(proof, (data) => [
