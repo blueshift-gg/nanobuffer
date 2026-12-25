@@ -3,7 +3,7 @@
  * program from anywhere, a browser included.
  */
 import { AccountRole, address, addEncoderSizePrefix, getAddressEncoder, getBytesEncoder, getProgramDerivedAddress, getStructEncoder, getU32Encoder, getU64Encoder, type AccountMeta, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
-import { meta, SYSTEM_PROGRAM_ADDRESS } from "./program";
+import { meta, SYSTEM_PROGRAM_ADDRESS } from "../common/program";
 
 type AddressOrSigner = Address | TransactionSigner;
 type BufferInstruction = Instruction;

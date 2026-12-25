@@ -74,4 +74,5 @@ jobs:
       - run: yarn build:sdk
       - name: Packages are publishable
         run: |
-          (cd sdk/ts && npm pack --dry-run)
+          (cd sdk/ts/nanobuffer && npm pack --dry-run)
+          (cd sdk/ts/sigmabuffer && npm pack --dry-run)

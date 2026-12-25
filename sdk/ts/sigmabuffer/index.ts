@@ -1,12 +1,12 @@
 /**
- * sigmabuffer: your own buffer program, with one authority compiled in. Its
+ * @blueshift-gg/sigmabuffer: your own buffer program, with one authority compiled in. Its
  * accounts hold nothing but your data. This module builds the program for
  * any authority without a toolchain and deploys it, so it works from a
  * browser. `new SigmaBuffer(program, options)` then writes to it.
  */
 import { createAddressWithSeed, getAddressDecoder, getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
-import { BufferClient, type BufferOptions, type BufferTransaction, type Signers } from "./client";
-import { createAccountWithSeed, rentExemption, toAddress } from "./program";
+import { BufferClient, type BufferOptions, type BufferTransaction, type Signers } from "../common/client";
+import { createAccountWithSeed, rentExemption, toAddress } from "../common/program";
 import {
     getDeployWithMaxDataLenInstruction,
     getInitializeBufferInstruction,
@@ -20,6 +20,14 @@ import {
     LOADER_V3_PROGRAM_ADDRESS,
 } from "./loader";
 import { SIGMABUFFER_PLACEHOLDER_WORDS, SIGMABUFFER_TEMPLATE_BASE64 } from "./template";
+
+export { getProgramDataAddress } from "./loader";
+export { BufferError, type Buffer, type BufferOptions, type BufferRpc, type BufferTransaction, type Close, type Signers, type Transport, type Write, type WriteData, type WriteOptions, type WritePlan } from "../common/client";
+
+/** sigmabuffer's one custom program error. */
+export const SIGMABUFFER_ERRORS: Readonly<Record<number, string>> = {
+    1: "not the authority, or the write is outside the buffer",
+};
 
 // ---------------------------------------------------------------- program
 
@@ -126,7 +134,7 @@ export interface DeployInput {
 /** Your own sigmabuffer: `program` is your deployment. */
 export class SigmaBuffer extends BufferClient {
     constructor(program: Address, options: BufferOptions) {
-        super(program, options);
+        super({ address: program, header: 0 }, options);
     }
 
     /** Deploys a sigmabuffer with `authority` compiled in, in one transaction that only the deployer signs. */

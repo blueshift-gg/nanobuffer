@@ -8,4 +8,4 @@ deploy/sigmabuffer-*.so
 # sbpf build also emits the zero-key sigmabuffer; only nanobuffer.so is committed
 deploy/sigmabuffer.so
 /examples/rust/target
-/sdk/ts/dist
+/sdk/ts/*/dist

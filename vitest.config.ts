@@ -5,8 +5,8 @@ export default defineConfig({
     // The examples import the SDK by its package name.
     resolve: {
         alias: [
-            { find: "@blueshift-gg/nanobuffer/sigma", replacement: fileURLToPath(new URL("./sdk/ts/sigma.ts", import.meta.url)) },
-            { find: "@blueshift-gg/nanobuffer", replacement: fileURLToPath(new URL("./sdk/ts/index.ts", import.meta.url)) },
+            { find: "@blueshift-gg/nanobuffer", replacement: fileURLToPath(new URL("./sdk/ts/nanobuffer/index.ts", import.meta.url)) },
+            { find: "@blueshift-gg/sigmabuffer", replacement: fileURLToPath(new URL("./sdk/ts/sigmabuffer/index.ts", import.meta.url)) },
         ],
     },
     test: {

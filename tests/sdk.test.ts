@@ -14,16 +14,17 @@ import {
     type Blockhash,
 } from "@solana/kit";
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { BufferError, NANOBUFFER_PROGRAM_ADDRESS, type BufferTransaction, type Transport, type WriteOptions } from "../sdk/ts/index";
-import { SIGMABUFFER_DEPOSIT, SigmaBuffer } from "../sdk/ts/sigma";
+import { BufferError, NANOBUFFER_PROGRAM_ADDRESS, type BufferTransaction, type Transport, type WriteOptions } from "../sdk/ts/nanobuffer/index";
+import { SIGMABUFFER_DEPOSIT, SigmaBuffer } from "../sdk/ts/sigmabuffer/index";
 // Below the public surface: the plan the client loops over, and the raw instructions.
-import { BufferClient, planWrite } from "../sdk/ts/client";
-import { getProgramDataAddress } from "../sdk/ts/loader";
-import { getAssignInstruction, getCloseInstruction, getWriteInstruction } from "../sdk/ts/program";
+import { BufferClient } from "../sdk/ts/common/client";
+import { getProgramDataAddress } from "../sdk/ts/sigmabuffer/loader";
+import { getAssignInstruction } from "../sdk/ts/nanobuffer/program";
+import { getCloseInstruction, getWriteInstruction, planWrite, target } from "./programs";
 
 /** Writes over a mock network and leaves the buffer open. */
 const writeOver = (transport: Transport, seed: string, data: Uint8Array, o: { authority: Address; program?: Address; concurrency?: number } & WriteOptions) =>
-    new BufferClient(o.program ?? NANOBUFFER_PROGRAM_ADDRESS, { transport, concurrency: o.concurrency }).write(data, { seed, onProgress: o.onProgress }).send([o.authority]);
+    new BufferClient(target(o.program), { transport, concurrency: o.concurrency }).write(data, { seed, onProgress: o.onProgress }).send([o.authority]);
 
 const randomAddress = (): Address => getAddressDecoder().decode(randomBytes(32));
 const blockhash = randomAddress() as unknown as Blockhash;

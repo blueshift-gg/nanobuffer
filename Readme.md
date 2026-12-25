@@ -74,6 +74,11 @@ CPI: `NanoBuffer::write`, `close`, `assign` and `SigmaBuffer::write`, `close`, e
 
 One transaction deploys a copy with your key compiled in. No toolchain is needed.
 
+```bash
+npm i @blueshift-gg/sigmabuffer @solana/kit
+cargo add sigmabuffer
+```
+
 ```ts
 const sigma = await SigmaBuffer.deploy({ authority: signer.address }, { rpc }).send([signer]);
 const again = new SigmaBuffer(sigma.program, { rpc });

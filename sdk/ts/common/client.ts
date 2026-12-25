@@ -37,7 +37,7 @@ import {
     type TransactionMessageWithFeePayer,
     type TransactionSigner,
 } from "@solana/kit";
-import { createBufferAccount, getAssignInstruction, getCloseInstruction, getWriteInstruction, headerSize, NANOBUFFER_PROGRAM_ADDRESS, rentExemption, toAddress } from "./program";
+import { createBufferAccount, getCloseInstruction, getWriteInstruction, rentExemption, toAddress, type BufferProgram } from "./program";
 
 /** One transaction of a write: a Kit transaction message with its fee payer and limits set. */
 export type BufferTransaction = TransactionMessage & TransactionMessageWithFeePayer;
@@ -47,8 +47,8 @@ export interface PlanOptions {
     authority: Address | TransactionSigner;
     /** Pays the fees and the deposit. Default: the authority. */
     payer?: Address | TransactionSigner;
-    /** Your sigmabuffer deployment. Default: the shared nanobuffer program. */
-    program?: Address;
+    /** The buffer program: `NANOBUFFER`, or your sigmabuffer's. */
+    program: BufferProgram;
     /**
      * Names the buffer: the same authority, seed and program always give the
      * same address. At most 32 characters. Default: derived from the data's
@@ -148,8 +148,8 @@ function writeUnits(n: number, nano: boolean, claimedBy?: Address): number {
  * plan out with a client.
  */
 export async function planWrite(data: Uint8Array, options: PlanOptions): Promise<BufferPlan> {
-    const program = options.program ?? NANOBUFFER_PROGRAM_ADDRESS;
-    const header = headerSize(program);
+    const target = options.program;
+    const { address: program, header } = target;
     const size = header + data.length;
     if (size > MAX_ACCOUNT_SIZE) throw new RangeError(`the buffer would exceed ${MAX_ACCOUNT_SIZE} bytes`);
     const { authority, version = 1 } = options;
@@ -169,7 +169,7 @@ export async function planWrite(data: Uint8Array, options: PlanOptions): Promise
         // Each of the two Compute Budget instructions costs compute too.
         return setTransactionMessageLoadedAccountsDataSizeLimit(loaded, setTransactionMessageComputeUnitLimit(units + 2 * BUILTIN_UNITS, m));
     };
-    const write = (offset: number, bytes: Uint8Array) => getWriteInstruction({ address, authority, program, offset, bytes });
+    const write = (offset: number, bytes: Uint8Array) => getWriteInstruction({ address, authority, program: target, offset, bytes });
     const createMessage = (bytes: Uint8Array) =>
         message(
             [...createBufferAccount({ payer, newAccount: address, base: authority, seed, lamports: deposit, space: size, owner: program }), write(0, bytes)],
@@ -200,7 +200,7 @@ export async function planWrite(data: Uint8Array, options: PlanOptions): Promise
         deposit,
         create: createMessage(chunks[0]!.bytes),
         writes: chunks.map((c) => writeMessage(c.offset, c.bytes)),
-        close: message([getCloseInstruction({ address, authority, program })], 50),
+        close: message([getCloseInstruction({ address, authority, program: target })], 50),
         missing(accountData) {
             if (accountData.length !== size) throw new BufferError("size", plan, `${address} holds ${accountData.length} bytes, not the ${size} this write needs`);
             return chunks.flatMap((c, i) => (c.bytes.every((b, k) => accountData[header + c.offset + k] === b) ? [] : [i]));
@@ -254,7 +254,8 @@ export interface WriteOptions {
 /** The first is the buffer's authority; the last pays. One signer does both. With a `transport`, addresses. */
 export type Signers = readonly (TransactionSigner | Address)[];
 
-function parties(signers: Signers) {
+/** @internal The authority and the payer among `signers`. */
+export function parties(signers: Signers) {
     if (!signers.length) throw new Error("pass the buffer's authority");
     return { authority: signers[0]!, payer: signers.at(-1)! };
 }
@@ -382,11 +383,16 @@ export interface Buffer {
 
 /** One program, one way to send. `NanoBuffer` and `SigmaBuffer` are this with their program. */
 export class BufferClient {
+    /** The buffer program. */
+    readonly program: Address;
+
     constructor(
-        /** The buffer program. */
-        readonly program: Address,
+        /** @internal The program and its account layout. */
+        readonly target: BufferProgram,
         public options: BufferOptions,
-    ) {}
+    ) {
+        this.program = target.address;
+    }
 
     /**
      * Writes `data` where a program can read it.
@@ -418,7 +424,7 @@ export class BufferClient {
     /** A buffer's data, or `null` if there is no such buffer. */
     async read(address: Address): Promise<Uint8Array | null> {
         const data = await reader(this.options)(address);
-        return data?.length ? data.subarray(headerSize(this.program)) : null;
+        return data?.length ? data.subarray(this.target.header) : null;
     }
 
     /**
@@ -431,7 +437,7 @@ export class BufferClient {
     async list(authority: Address): Promise<{ address: Address; size: number; deposit: bigint }[]> {
         const { rpc } = this.options;
         if (!rpc) throw new Error("list needs options.rpc");
-        const filters = headerSize(this.program) ? [{ memcmp: { offset: 0n, bytes: authority as string as Base58EncodedBytes, encoding: "base58" as const } }] : [];
+        const filters = this.target.header ? [{ memcmp: { offset: 0n, bytes: authority as string as Base58EncodedBytes, encoding: "base58" as const } }] : [];
         const found = await rpc.getProgramAccounts(this.program, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: 0 }, filters }).send();
         return found.map(({ pubkey, account }) => ({ address: pubkey, size: Number(account.space), deposit: BigInt(account.lamports) })).sort((a, b) => b.size - a.size);
     }
@@ -449,18 +455,6 @@ export class BufferClient {
         const signing = signers.filter((who, i): who is TransactionSigner => typeof who !== "string" && signers.findIndex((other) => toAddress(other) === toAddress(who)) === i);
         if (signing.length !== new Set(signers.map(toAddress)).size) throw new Error("with options.rpc, pass signers, not addresses");
         return viaRpc(rpc, signing, concurrency);
-    }
-}
-
-/** The shared nanobuffer program. */
-export class NanoBuffer extends BufferClient {
-    constructor(options: BufferOptions) {
-        super(NANOBUFFER_PROGRAM_ADDRESS, options);
-    }
-
-    /** Hands a buffer to `newAuthority`: a buffer's authority says who can change it, not who wrote it. */
-    assign(buffer: Address | Buffer, newAuthority: Address): Assign {
-        return new Assign(this, typeof buffer === "string" ? buffer : buffer.address, newAuthority);
     }
 }
 
@@ -491,9 +485,9 @@ export class Write<T> {
             if (getTransactionMessageSize(inline) <= getTransactionMessageSizeLimit(inline)) return { plan: null, last: inline };
         }
         const { version } = client.options;
-        const plan = await planWrite(data, { authority, payer, program: client.program, seed: this.options.seed, version });
+        const plan = await planWrite(data, { authority, payer, program: client.target, seed: this.options.seed, version });
         if (!build) return { plan, last: null };
-        const close = getCloseInstruction({ address: plan.address, authority, program: client.program });
+        const close = getCloseInstruction({ address: plan.address, authority, program: client.target });
         const last = client.message(payer, [...(await build({ bytes: new Uint8Array(), accounts: [{ address: plan.address, role: AccountRole.READONLY }] })), close]);
         // Checked before anything is spent.
         if (getTransactionMessageSize(last) > getTransactionMessageSizeLimit(last)) throw new RangeError("your instructions don't fit one transaction, even with the data in a buffer");
@@ -560,7 +554,7 @@ export class Close {
     /** One close per buffer, for your own transaction. The authority signs. */
     instructions(signers: Signers): Instruction[] {
         const { authority } = parties(signers);
-        return this.buffers.map((address) => getCloseInstruction({ address, authority, program: this.client.program }));
+        return this.buffers.map((address) => getCloseInstruction({ address, authority, program: this.client.target }));
     }
 
     /** The same closes as transactions, ten in each. */
@@ -576,30 +570,6 @@ export class Close {
             const { failure } = await sendAll([transaction]);
             if (failure) throw failure;
         }
-    }
-}
-
-export class Assign {
-    /** @internal */
-    constructor(
-        private readonly client: BufferClient,
-        readonly buffer: Address,
-        readonly newAuthority: Address,
-    ) {}
-
-    /** For your own transaction. The current authority signs. */
-    instruction(signers: Signers): Instruction {
-        return getAssignInstruction({ address: this.buffer, authority: parties(signers).authority, newAuthority: this.newAuthority });
-    }
-
-    /** The same, as a transaction. */
-    transaction(signers: Signers): BufferTransaction {
-        return this.client.message(parties(signers).payer, [this.instruction(signers)]);
-    }
-
-    async send(signers: Signers): Promise<void> {
-        const { failure } = await this.client.sender(signers)([this.transaction(signers)]);
-        if (failure) throw failure;
     }
 }
 

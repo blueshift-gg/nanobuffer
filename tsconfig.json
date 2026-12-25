@@ -12,10 +12,10 @@
         ],
         "paths": {
             "@blueshift-gg/nanobuffer": [
-                "./sdk/ts/index.ts"
+                "./sdk/ts/nanobuffer/index.ts"
             ],
-            "@blueshift-gg/nanobuffer/sigma": [
-                "./sdk/ts/sigma.ts"
+            "@blueshift-gg/sigmabuffer": [
+                "./sdk/ts/sigmabuffer/index.ts"
             ]
         }
     },

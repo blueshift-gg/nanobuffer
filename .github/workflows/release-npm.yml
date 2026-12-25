@@ -20,10 +20,10 @@ jobs:
         run: |
           expected="${GITHUB_REF_NAME#npm-v}"
           expected="${expected#v}"
-          for p in nanobuffer; do
-            v=$(jq -r '.version' "sdk/ts/package.json")
+          for p in nanobuffer sigmabuffer; do
+            v=$(jq -r '.version' "sdk/ts/$p/package.json")
             test "$v" = "$expected" \
-              || { echo "::error::tag ${GITHUB_REF_NAME} does not match sdk/ts/package.json version $v"; exit 1; }
+              || { echo "::error::tag ${GITHUB_REF_NAME} does not match sdk/ts/$p/package.json version $v"; exit 1; }
           done
 
       - name: Check npm versions not already published
@@ -32,7 +32,7 @@ jobs:
           v="${GITHUB_REF_NAME#npm-v}"
           v="${v#v}"
           todo=""
-          for p in nanobuffer; do
+          for p in nanobuffer sigmabuffer; do
             if npm view "@blueshift-gg/$p@$v" version >/dev/null 2>&1; then
               if [[ "${GITHUB_REF_NAME}" == npm-v* ]]; then
                 echo "::error::@blueshift-gg/$p $v is already published to npm; pick a new version"
@@ -77,5 +77,5 @@ jobs:
           PACKAGES: ${{ needs.check.outputs.packages }}
         run: |
           for p in $PACKAGES; do
-            (cd sdk/ts && npm publish --access public)
+            (cd "sdk/ts/$p" && npm publish --access public)
           done

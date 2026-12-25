@@ -1,10 +1,6 @@
 /**
- * The two buffer programs' instructions.
- *
- * nanobuffer is the shared program: a buffer is `[authority: 32][data]`, and
- * the first Write to a fresh buffer claims it for the signer. sigmabuffer is
- * your own deployment with one authority compiled in: a buffer is `[data]`.
- * Pass `program` to target a sigmabuffer; leave it out for nanobuffer.
+ * What nanobuffer and sigmabuffer have in common: Write and Close, and the
+ * System Program instructions that create a buffer account.
  */
 import {
     AccountRole,
@@ -23,29 +19,23 @@ import {
     type TransactionSigner,
 } from "@solana/kit";
 
-/** The shared nanobuffer program. */
-export const NANOBUFFER_PROGRAM_ADDRESS = address("Buffer3k6hFxooeC7KURTBGgbqxdMaFZfDtuiSpfmk1f");
+/**
+ * A buffer program and its account layout: nanobuffer keeps the 32-byte
+ * authority before the data, a sigmabuffer keeps nothing but the data.
+ */
+export interface BufferProgram {
+    address: Address;
+    /** Bytes before the data in each account. */
+    header: number;
+}
 
-/** nanobuffer's custom program errors, by code. sigmabuffer has one, `1`: not its authority, or out of bounds. */
-export const NANOBUFFER_ERRORS: Readonly<Record<number, string>> = {
-    1: "authority is not a writable signer",
-    2: "signer is not the buffer authority",
-    3: "Assign: no new authority account",
-    4: "write is outside the buffer's data",
-    5: "Assign: new authority is the zero key",
-};
-
-/** Bytes before the data in a buffer account: nanobuffer stores the authority there. */
-export const headerSize = (program?: Address) => (program === undefined || program === NANOBUFFER_PROGRAM_ADDRESS ? 32 : 0);
-
-type BufferInstruction = Instruction & { accounts: (AccountMeta | AccountSignerMeta)[]; data: Uint8Array };
+export type BufferInstruction = Instruction & { accounts: (AccountMeta | AccountSignerMeta)[]; data: Uint8Array };
 
 export interface BufferAccounts {
     address: Address;
     /** The buffer's authority. A `TransactionSigner` signs when Kit signs the transaction. */
     authority: Address | TransactionSigner;
-    /** Your sigmabuffer deployment. Default: nanobuffer. */
-    program?: Address;
+    program: BufferProgram;
 }
 
 export const toAddress = (a: Address | TransactionSigner): Address => (typeof a === "string" ? a : a.address);
@@ -56,8 +46,9 @@ export function meta(account: Address | TransactionSigner, role: AccountRole): A
     return typeof account === "string" || !signs ? { address: toAddress(account), role } : { address: account.address, role, signer: account };
 }
 
-const bufferInstruction = (input: BufferAccounts, data: ArrayLike<number>, extra: AccountMeta[] = []): BufferInstruction => ({
-    programAddress: input.program ?? NANOBUFFER_PROGRAM_ADDRESS,
+/** @internal An instruction to `program` with `[buffer (writable), authority (writable, signer), ...extra]`. */
+export const bufferInstruction = (input: Omit<BufferAccounts, "program"> & { program: Address }, data: ArrayLike<number>, extra: AccountMeta[] = []): BufferInstruction => ({
+    programAddress: input.program,
     accounts: [meta(input.address, AccountRole.WRITABLE), meta(input.authority, AccountRole.WRITABLE_SIGNER), ...extra],
     data: Uint8Array.from(data),
 });
@@ -75,22 +66,17 @@ const writeEncoder = getStructEncoder([
  * buffer and close it for the deposit. The client does this for you.
  */
 export function getWriteInstruction(input: BufferAccounts & { offset: number; bytes: Uint8Array }): BufferInstruction {
-    const tag = headerSize(input.program) + input.offset;
+    const tag = input.program.header + input.offset;
     if (!Number.isInteger(input.offset) || input.offset < 0 || tag > 0xffff_ffff) throw new RangeError("offset must fit a u32");
-    return bufferInstruction(input, writeEncoder.encode({ bytes: input.bytes, tag }));
+    return bufferInstruction({ ...input, program: input.program.address }, writeEncoder.encode({ bytes: input.bytes, tag }));
 }
 
 /** Closes the buffer. Its whole deposit goes to `authority`. */
 export function getCloseInstruction(input: BufferAccounts): BufferInstruction {
-    return bufferInstruction(input, []);
+    return bufferInstruction({ ...input, program: input.program.address }, []);
 }
 
-/** Hands a nanobuffer buffer to `newAuthority`, which needn't sign: a buffer's authority says who controls it, not who wrote it. sigmabuffer has no Assign. */
-export function getAssignInstruction(input: Omit<BufferAccounts, "program"> & { newAuthority: Address }): BufferInstruction {
-    return bufferInstruction(input, [0], [{ address: input.newAuthority, role: AccountRole.READONLY }]);
-}
-
-// ---------------------------------------------------------------- System Program (private)
+// ---------------------------------------------------------------- System Program
 
 export const SYSTEM_PROGRAM_ADDRESS = address("11111111111111111111111111111111");
 

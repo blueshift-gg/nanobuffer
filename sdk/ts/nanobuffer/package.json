@@ -11,28 +11,23 @@
     "repository": {
         "type": "git",
         "url": "git+https://github.com/blueshift-gg/nanobuffer.git",
-        "directory": "sdk/ts"
+        "directory": "sdk/ts/nanobuffer"
     },
     "keywords": [
         "solana",
         "buffer",
         "nanobuffer",
-        "sigmabuffer",
         "kit"
     ],
     "type": "module",
     "sideEffects": false,
     "exports": {
         ".": {
-            "types": "./dist/types/index.d.ts",
+            "types": "./dist/types/nanobuffer/index.d.ts",
             "import": "./dist/index.js"
-        },
-        "./sigma": {
-            "types": "./dist/types/sigma.d.ts",
-            "import": "./dist/sigma.js"
         }
     },
-    "types": "./dist/types/index.d.ts",
+    "types": "./dist/types/nanobuffer/index.d.ts",
     "files": [
         "dist"
     ],
@@ -41,7 +36,7 @@
         "provenance": true
     },
     "scripts": {
-        "build": "node ../../scripts/build-sdk.mjs"
+        "build": "node ../../../scripts/build-sdk.mjs"
     },
     "peerDependencies": {
         "@solana/kit": "^8.6.0"

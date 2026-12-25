@@ -18,6 +18,6 @@ If the proof fits the transaction it travels inline. If not, it is written to a 
 const buffer = await nano.write(table, { seed: "table" }).send([signer]);
 ```
 
-Without a callback the buffer stays open for programs to read. Recovery, wallets, web3.js and your own sigmabuffer (`@blueshift-gg/nanobuffer/sigma`) are in the [repository](https://github.com/blueshift-gg/nanobuffer#in-your-client).
+Without a callback the buffer stays open for programs to read. Recovery, wallets, web3.js and your own sigmabuffer ([`@blueshift-gg/sigmabuffer`](https://www.npmjs.com/package/@blueshift-gg/sigmabuffer)) are in the [repository](https://github.com/blueshift-gg/nanobuffer#in-your-client).
 
 License: MIT

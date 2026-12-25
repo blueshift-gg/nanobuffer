@@ -14,12 +14,11 @@ import { AccountRole, address, createClient, createKeyPairSignerFromBytes, creat
 import { solanaRpc } from "@solana/kit-plugin-rpc";
 import { payer } from "@solana/kit-plugin-signer";
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { BufferError, NanoBuffer, type WriteData, type BufferTransaction, type Transport } from "../sdk/ts/index";
-import { SigmaBuffer } from "../sdk/ts/sigma";
+import { BufferError, NanoBuffer, type WriteData, type BufferTransaction, type Transport } from "../sdk/ts/nanobuffer/index";
+import { SigmaBuffer } from "../sdk/ts/sigmabuffer/index";
 // Below the public surface, for what the tests send by hand: single chunks, and instructions from the wrong signer.
-import { planWrite } from "../sdk/ts/client";
-import { getProgramDataAddress } from "../sdk/ts/loader";
-import { getCloseInstruction, getWriteInstruction } from "../sdk/ts/program";
+import { getProgramDataAddress } from "../sdk/ts/sigmabuffer/loader";
+import { getCloseInstruction, getWriteInstruction, planWrite } from "./programs";
 
 const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8899";
 /** Where scripts/validator.sh loads the sigmabuffer built for SIGNER. */
