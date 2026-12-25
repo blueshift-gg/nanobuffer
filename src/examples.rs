@@ -164,7 +164,11 @@ impl Cpi {
     fn new(program: Pubkey, buffer: Account) -> Self {
         let mut m = Mollusk::new(&EXAMPLE, examples().join("sdk_tests").to_str().unwrap());
         m.add_program(&NANOBUFFER, "deploy/nanobuffer");
-        m.add_program(&MY_SIGMABUFFER, &crate::sigma::build_with(&ME, "examples"));
+        // Built once: tests run in parallel, and one rebuilding the file would
+        // hand another a half-written program.
+        static SIGMABUFFER: OnceLock<String> = OnceLock::new();
+        let sigmabuffer = SIGMABUFFER.get_or_init(|| crate::sigma::build_with(&ME, "examples"));
+        m.add_program(&MY_SIGMABUFFER, sigmabuffer);
         let wallet = Account {
             lamports: 1_000_000_000,
             data: vec![],
