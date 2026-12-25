@@ -38,6 +38,10 @@ describe("nanobuffer SDK", () => {
     const authority = randomAddress();
     const sigma = randomAddress();
 
+    it("names the same program id as the Rust crate", () => {
+        expect(readFileSync("sdk/rust/nanobuffer/src/lib.rs", "utf8")).to.contain(`pub const ID: Address = address!("${NANOBUFFER_PROGRAM_ADDRESS}");`);
+    });
+
     it("encodes the instructions of both programs", () => {
         const w = getWriteInstruction({ address: buffer, authority, offset: 0x030201, bytes: Uint8Array.of(9, 8) });
         expect([...w.data]).to.deep.equal([9, 8, 0x21, 2, 3, 0]); // tag = offset + 32
@@ -222,7 +226,7 @@ describe("nanobuffer SDK", () => {
         expect(incomplete).to.be.instanceOf(UploadError);
         expect([incomplete?.reason, incomplete?.address, (incomplete?.cause as Error).message]).to.deep.equal(["incomplete", plan.address, "dropped"]);
         expect(incomplete?.message).to.contain("SOL");
-        expect(noWrites.sent.length).to.equal(1 + 3 * (plan.writes.length - 1)); // create, first send, 2 more that land nothing
+        expect(noWrites.sent.length).to.equal(1 + 4 * (plan.writes.length - 1)); // create, first send, 3 more that land nothing
     });
 
     it("limits the transactions in flight", async () => {

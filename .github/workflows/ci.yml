@@ -70,6 +70,8 @@ jobs:
       - run: yarn install --frozen-lockfile
       - run: yarn typecheck
       - run: yarn test
+      - run: node scripts/check-docs.mjs
+      - run: cargo check --manifest-path examples/rust/anchor/Cargo.toml
       - run: yarn build:sdk
       - name: Packages are publishable
         run: |

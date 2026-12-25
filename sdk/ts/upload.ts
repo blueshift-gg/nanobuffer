@@ -216,14 +216,14 @@ export interface Transport {
 export interface UploadOptions extends Partial<PlanOptions> {
     /** Most transactions being sent at once. Default 10. */
     concurrency?: number;
-    /** Called after each look at the account, with the bytes in place so far. */
-    onProgress?: (progress: { written: number; total: number }) => void;
+    /** Called after each look at the account, with the bytes in place so far and the chunks (indexes into the plan's `writes`) still missing. */
+    onProgress?: (progress: { written: number; total: number; missing: number[] }) => void;
 }
 
 /** Transactions signed at once: what lands within one blockhash's lifetime, and one wallet approval. */
 const BATCH = 150;
 /** Batches in a row that may land nothing before the upload gives up. */
-const STALLS = 2;
+const STALLS = 3;
 
 /** Sends a batch, the first transaction before the others if `firstAlone`. Resolves to the last error, if any; rejects if nothing could be signed. */
 type SendAll = (transactions: UploadTransaction[], firstAlone?: boolean) => Promise<unknown>;
@@ -290,7 +290,6 @@ const viaKit = ({ rpc }: KitClient, signers: TransactionSigner[], concurrency: n
     return failure;
 };
 
-const sol = (lamports: bigint) => `${Number(lamports) / 1e9} SOL`;
 
 /** Who pays and who owns the buffer: the options, else a Kit client's payer. */
 function parties(client: KitClient | Transport, options: Partial<PlanOptions>) {
@@ -338,6 +337,8 @@ async function execute(client: KitClient | Transport, plan: UploadPlan, options:
         if (account) throw new UploadError("size", address, `${address} holds data of another size and couldn't be closed`, { cause: failure });
     }
     if (!account && kit) {
+        const program = options.program ?? NANOBUFFER_PROGRAM_ADDRESS;
+        if (!(await fetchEncodedAccount(kit.rpc, program, { commitment: "confirmed" })).exists) throw new UploadError("create", address, `the program ${program} isn't deployed on this cluster`);
         const needed = plan.deposit + 5_000n * BigInt(plan.writes.length + 1);
         const { value: balance } = await kit.rpc.getBalance(toAddress(payer), { commitment: "confirmed" }).send();
         if (balance < needed) throw new UploadError("create", address, `${toAddress(payer)} needs ${Number(needed - balance) / 1e9} SOL more: ${Number(plan.deposit) / 1e9} for the deposit, which comes back, and fees`);
@@ -346,7 +347,7 @@ async function execute(client: KitClient | Transport, plan: UploadPlan, options:
         const missing = account ? plan.missing(account) : plan.writes.map((_, i) => i).slice(1);
         if (account) {
             const left = missing.reduce((n, i) => n + chunkLength(plan.writes[i]!, program), 0);
-            options.onProgress?.({ written: total - left, total });
+            options.onProgress?.({ written: total - left, total, missing });
             if (missing.length === 0) return;
         }
         const writes = missing.slice(0, BATCH - 1).map((i) => plan.writes[i]!);

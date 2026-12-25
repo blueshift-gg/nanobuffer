@@ -1,40 +1,240 @@
 # nanobuffer
 
-Temporary data buffers for Solana programs: proofs, signature sets, bytecode, any payload too big for one transaction. Fill a buffer in parallel, have your program read it, then close it and take the rent back.
+Write your Solana program as if transactions had no size limit.
 
-## Features
+A program has two inputs: instruction data, which a transaction limits to about 1 KB (4 KB with version 1 transactions), and accounts, which hold up to 10 MB. nanobuffer turns an account into an input, for two jobs.
 
-nanobuffer is hand-written sBPF assembly with _parallel broadcast, optimal instruction size, self-healing uploads and priority fee support_. It comes in two variants:
+**An argument of any size.** One call sends your instructions. If the argument fits the transaction, it travels inline. If not, it is uploaded to a buffer account first, and your instructions and the buffer's close go in one transaction, so the deposit comes back. Your program reads it with one line either way.
 
-| | **nanobuffer** | **sigmabuffer** |
+```ts
+await sendWithArgument(client, proof, (argument) => [
+    { programAddress: VERIFIER, accounts: argument.accounts, data: Uint8Array.from([...hash, ...argument.data]) },
+]);
+```
+
+```rust
+let proof = nanobuffer::argument(inline, accounts)?;
+```
+
+**Data you publish for programs to read.** One account at a fixed address that only you can write. The first call creates it; later calls send only the chunks that changed.
+
+```ts
+const buffer = await publish(client, "table", table);
+```
+
+```rust
+let data = nanobuffer::sigma::read(buffer, &MY_SIGMABUFFER)?;
+```
+
+## When you don't need it
+
+- You are deploying a program: the loader has its own buffers (`solana program deploy`).
+- You publish a small value and the latest write must win (a price, a rate): use [doppler](https://github.com/blueshift-gg/doppler), which orders writes by a sequence number. Nothing here orders writes.
+- Your argument always fits a transaction and always will: plain instruction data is enough.
+
+## Install
+
+```bash
+npm i @blueshift-gg/nanobuffer @solana/kit   # your client
+cargo add nanobuffer                         # your program
+```
+
+## Two programs
+
+| | nanobuffer | sigmabuffer |
 |---|---|---|
-| Deployed at | `Buffer3k6hFxooeC7KURTBGgbqxdMaFZfDtuiSpfmk1f` | wherever you deploy it |
-| Authority | per buffer, stored in its first 32 bytes; transferable | one key, baked in at build time |
-| Instructions | Write, Assign, Close | Write, Close |
-| Write (1 KB / 4 KB) | **41 / 47 CU** | **40 / 46 CU** |
-| Close | 29 CU | 28 CU |
-| Account data | `[authority: 32][payload]` | `[payload]` |
-| Size | 752 bytes | 456 bytes |
-| Source | `src/nanobuffer/nanobuffer.s` | `src/sigmabuffer/sigmabuffer.s` |
+| Deployed at | `Buffer3k6hFxooeC7KURTBGgbqxdMaFZfDtuiSpfmk1f` | wherever you deploy your copy |
+| Who can write an account | its authority, stored in its first 32 bytes | the one key compiled into your copy |
+| The authority can change | yes: Assign hands the account to any key, which needn't sign | never |
+| In the TypeScript calls | the default | pass `program` |
 
-**nanobuffer** is the shared program: one canonical address, with each buffer's authority stored in the account. **sigmabuffer** is yours alone: you deploy your own copy with one key baked in, and its accounts hold nothing but your bytes.
+On nanobuffer, an account whose authority is your key is not proof that you wrote it: anyone can fill a buffer and assign it to you. The reads below are named for that.
 
-### Runtime requirements
+## In your program
 
-Both programs rely on two runtime features that are active on mainnet:
+`argument` takes the rest of your instruction data and the accounts after your own. With no accounts, the argument is the inline bytes (which may be empty). With exactly `[buffer, authority]` and nothing inline, it is the buffer's data, and the authority must have signed. Any other shape is `InvalidArgument`, so nobody can supply both. [`examples/rust/nanobuffer`](examples/rust/nanobuffer/src/lib.rs) is a whole program built on it.
 
-- [SIMD-0321](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0321-vm-r2-instruction-data-pointer.md): `r2` points at the instruction data.
-- [SIMD-0449](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0449-direct-account-pointers-in-program-input.md): account pointers are serialized after the program id.
+When a buffer is not an argument, pick the read by why your program trusts the bytes:
 
-Make sure any cluster you deploy to (including a local test validator) has both enabled. Both programs are built as SBPFv3.
+| Your program trusts the bytes because | Read with |
+|---|---|
+| their authority signs this transaction | `nanobuffer::read(buffer, signer)` |
+| it verifies them itself, in this instruction (a proof, a hash it knows) | `nanobuffer::read_any(buffer)` |
+| it verifies them over several transactions, and they must not change in between | `nanobuffer::read_frozen(buffer, holder)` |
+| of who published them, a key that doesn't sign (a keeper, a backend) | `nanobuffer::sigma::read(buffer, &MY_SIGMABUFFER)` |
 
-### nanobuffer
+Each returns the data without copying it, and fails with `IllegalOwner` if the account belongs to another program.
+
+**Several transactions.** Between two of your transactions the authority can rewrite the buffer. To rule that out, the uploader assigns the buffer to a PDA of your program (`getAssignInstruction`), and your program records the buffer's address at its first step. From then on only your program can change it:
+
+```rust
+let proof = nanobuffer::read_frozen(buffer, holder.address())?;
+```
+
+When done, your program hands the buffer back, so the uploader can close it for the deposit:
+
+```rust
+let seeds = [Seed::from(b"hold".as_slice()), Seed::from(bump)];
+Assign { buffer, authority: holder, new_authority: uploader }.invoke_signed(&[Signer::from(&seeds)])
+```
+
+**Anchor**, or any program without pinocchio's `AccountView`: `parse` takes the owner and the bytes, and returns the authority and the data. Compare the authority with a signer. There is no one-line `argument` for Anchor yet.
+
+```rust
+let bytes = buffer.try_borrow_data()?;
+let (authority, proof) = nanobuffer::parse(buffer.owner, &bytes)?;
+require_keys_eq!(authority, ctx.accounts.signer.key());
+```
+
+**Writing from a program.** `Write`, `Close` and `Assign` call nanobuffer by CPI, and `sigma::Write` and `sigma::Close` your own deployment; each has `invoke()` and `invoke_signed(&[Signer])`. A write copies its bytes next to their offset on the stack, 1,024 at a time, one CPI per chunk.
+
+```rust
+Write { buffer, authority, offset, bytes }.invoke()
+```
+
+## In your client
+
+`client` is a Kit client with a payer and an RPC:
+
+```ts
+const client = await createClient()
+    .use(signerFromFile(process.env.SIGNER!))
+    .use(solanaRpc({ rpcUrl: process.env.RPC_URL ?? "https://api.devnet.solana.com" }));
+```
+
+The examples run as they are: [`send.ts`](examples/ts/send.ts), [`plan.ts`](examples/ts/plan.ts), [`publish.ts`](examples/ts/publish.ts), [`sigma.ts`](examples/ts/sigma.ts), [`web3js.ts`](examples/ts/web3js.ts).
+
+There are three layers, and each is the one above with a step handed to you:
+
+| Layer | Calls | You do |
+|---|---|---|
+| One call | `sendWithArgument`, `publish`, `closeBuffers` | nothing |
+| Plan | `planSend`, `planUpload` | sign and send the transactions |
+| Instructions | `getWriteInstruction`, `getCloseInstruction`, `getAssignInstruction` | build the transactions too |
+
+### sendWithArgument
+
+`sendWithArgument(client, data, options?, build)` calls `build(argument)` for your instructions. Append `argument.data` to your instruction's data and `argument.accounts` to its accounts, as above. For the example's instruction the argument travels inline up to 982 bytes (legacy), 980 (version 0) or 3,882 (version 1).
+
+Everything that can be checked is checked before anything is spent: the final transaction is built first and must fit, the program must be on the cluster, and a payer that cannot cover the deposit and fees is told how much is missing.
+
+After that, the only recovery you need is to run the same call again. The buffer's address comes from the authority and the data's sha256, so the call finds the buffer, uploads only what is missing, and sends the transaction. If your data differs from run to run (a randomised proof), pass `seed` to name the buffer: a rerun then replaces what it holds. Until the transaction lands the buffer holds its deposit, and the `UploadError` says so:
+
+| `reason` | What happened | `cause` |
+|---|---|---|
+| `create` | the buffer wasn't created; nothing is held | the transaction's error, or the wallet's refusal |
+| `incomplete` | chunks are missing, and three batches in a row landed nothing | the last error |
+| `send` | the data is uploaded, but your transaction failed | its error |
+| `size` | an account of another size is at that address | |
+
+`error.address` is the buffer. A transaction that closes a buffer can land only once, so rerunning a call that failed cannot run your instructions twice. If only the reply was lost and the buffer is gone, the call resolves to `undefined` instead of failing. Two limits:
+
+- A call that resolved is done. Calling again with the same data is a new upload and a new transaction, and your instructions run again.
+- An inline argument has no such guard: it is an ordinary transaction, and whether a retry is safe is up to your program.
+
+Don't run two calls for the same buffer at once: each resends what the other is writing, and with a named buffer a late write from one can overwrite the other's data.
+
+### publish
+
+`publish(client, name, data, options?)` resolves to `{ address, authority, program? }`, which is what the instruction builders take. The address depends only on the authority, the name (at most 32 characters) and the program, so your program can hold it as a constant.
+
+```ts
+table[0]! ^= 1;
+```
+
+Publishing the changed table again sends one transaction. Two things to know:
+
+- Only one transaction is atomic. An update of several chunks can be read half done.
+- Nothing orders writes. One that lands late overwrites a newer one.
+
+The data's size is fixed when the account is created; `publish` with another size fails with reason `size`. You can also patch bytes yourself:
+
+```ts
+await client.sendTransaction([getWriteInstruction({ ...buffer, offset: 0, bytes: new Uint8Array([7]) })]);
+```
+
+### Getting deposits back
+
+An account holds its deposit until its authority closes it. A process killed mid-upload cannot clean up, and the chain doesn't record why an account exists: an unfinished upload and a published table look the same. So `findBuffers` lists them and you choose what `closeBuffers` closes:
+
+```ts
+const open = await findBuffers(client.rpc, { authority: client.payer.address });
+const refunded = await closeBuffers(client, open);
+```
+
+### Options
+
+`sendWithArgument` and `publish` take the same options.
+
+```ts
+    await publish(client, "table", table, {
+        version: 0, // 1232-byte transactions, for wallets that can't sign version 1
+        computeUnitPrice: 1_000n, // priority fee, in micro-lamports per compute unit
+        concurrency: 20, // transactions being sent at once
+        onProgress: ({ written, total }) => console.log(`${written} / ${total} bytes`),
+    });
+```
+
+Also `authority` and `payer` (default: the client's payer) and `program` (your sigmabuffer). `version` defaults to `1`: about four times fewer transactions. `onProgress` also reports `missing`, the chunks not yet in place.
+
+Every upload transaction asks for exactly the compute units it uses. The create carries the first write, because a nanobuffer account created without one could be claimed by anyone, and it is built so that lamports someone sent to the address beforehand cannot block it.
+
+### Wallets
+
+Upload transactions are signed up to 150 at a time, in one call to the signer, so a wallet asks once per batch. The signer must accept several transactions per call: Kit's keypair signers do, and so does Wallet Standard's `solana:signTransaction`, but `@solana/react`'s wallet signers (8.7.0) refuse more than one. Not every wallet signs version 1 transactions; a wallet lists what it signs in `supportedTransactionVersions`, so pass `version` from there.
+
+### Without a Kit client
+
+Give any of the calls a way to send one transaction and a way to read an account, and pass `authority`:
+
+```ts
+const transport: Transport = {
+    send: (transaction) => send(transaction.instructions),
+    read: async (address) => (await connection.getAccountInfo(new PublicKey(address)))?.data ?? null,
+};
+```
+
+### The plan layer
+
+`planSend` returns what `sendWithArgument` would do: the upload, or `null` when the argument fits, and the final transaction. Each is a Kit transaction message, so you can add instructions, simulate, or hand it to a sponsor or a multisig.
+
+```ts
+if (upload) {
+    await client.sendTransaction(upload.create); // the create carries the first write
+    await Promise.all(upload.writes.slice(1).map((write) => client.sendTransaction(write)));
+}
+await client.sendTransaction(transaction);
+```
+
+`planUpload(data, options)` is the upload alone, which is what `publish` carries out: `address`, `deposit`, `create`, `writes[]` and `missing(accountData)`. Never send a nanobuffer create without a write in the same transaction. `NANOBUFFER_ERRORS` turns a custom error code into a message.
+
+## Your own sigmabuffer
+
+One transaction deploys a copy with your key compiled in. No toolchain is needed: the package carries the bytecode and patches the key.
+
+```ts
+const deployment = await getSigmaBufferDeployment({ authority: client.payer.address, deployer: client.payer });
+await client.sendTransaction(deployment.instructions);
+const program = deployment.programAddress;
+```
+
+- `authority` is the only key that can ever write to or close the program's accounts. It doesn't sign the deploy, so it can live elsewhere.
+- `deployer` signs, pays `SIGMABUFFER_DEPOSIT` and keeps the upgrade authority; pass `upgradeAuthority` to hand that over, or `immutable: true` to drop it.
+- `getSigmaBufferAuthority(programData)` reads the key back out of a deployed program, and `getSigmaBufferProgram(authority)` is the bytecode itself.
+
+With the toolchain: `yarn build:sigma <PUBKEY or keypair.json>`, then `solana program deploy deploy/sigmabuffer-<PUBKEY>.so`.
+
+## The programs
+
+Both are hand-written sBPF assembly (SBPFv3), and rely on two runtime features active on mainnet: [SIMD-0321](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0321-vm-r2-instruction-data-pointer.md) and [SIMD-0449](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0449-direct-account-pointers-in-program-input.md). A local validator needs both. [AUDIT.md](AUDIT.md) has the invariants, the review and why each instruction is there.
+
+### nanobuffer, the shared program
 
 - **Write**: Write data at any offset. The first Write to a freshly created buffer claims it for the signer.
 - **Assign**: Assign buffer authority to another address.
 - **Close**: Close the buffer and return its lamports to the authority.
 
-#### Accounts
+##### Accounts
 
 | # | Account | Flags |
 |---|---------|-------|
@@ -44,7 +244,7 @@ Make sure any cluster you deploy to (including a local test validator) has both 
 
 Buffer data layout: `[authority: 32][payload ...]`.
 
-#### Instructions
+##### Instructions
 
 Instructions are told apart by the length of their data. Only Write carries a **tag**, a u32 LE in its last 4 bytes:
 
@@ -60,7 +260,7 @@ Making Write's tag the absolute offset folds the offset and the bound that prote
 
 Instruction data can be any length (legacy 1232-byte transactions, 4096-byte txv1 and beyond).
 
-#### Errors
+##### Errors
 
 | Code | Meaning |
 |------|---------|
@@ -70,7 +270,7 @@ Instruction data can be any length (legacy 1232-byte transactions, 4096-byte txv
 | 4 | write is outside the buffer's data (a tag below 32, or past the end) |
 | 5 | Assign: new authority is the zero key |
 
-#### Compute units
+##### Compute units
 
 | Instruction | CU |
 |-------------|----|
@@ -83,7 +283,7 @@ Instruction data can be any length (legacy 1232-byte transactions, 4096-byte txv
 
 The signer is checked against the stored authority once, before dispatch. A claim branches off that check's mismatch path, so it costs 3 CU more for each leading all-zero 8-byte word of the authority key, which the SDK accounts for. Write costs 31 instructions plus `sol_memcpy_` (`max(10, len / 250)`). See [AUDIT.md](AUDIT.md) for why each instruction is necessary, and for the security review.
 
-### sigmabuffer
+### sigmabuffer, your own deployment
 
 The smallest buffer program: one authority fixed when you build it, nothing in the account but your data, and no discriminators. Anyone can deploy their own copy:
 
@@ -106,325 +306,21 @@ The committed `src/sigmabuffer/authority.s` is the zero key, which nobody can si
 
 Data shorter than the 4-byte offset carries no Write, so it closes. There is one error, `Custom(1)`: not the authority, not a writable signer, or a write past the end of the buffer.
 
-## Installation
+## Development
 
-To use `nanobuffer`, you'll need to have the following installed:
-
-- [Node.js](https://nodejs.org/)
-- [Solana CLI](https://docs.solana.com/cli/install-solana-cli-tools)
-- [Yarn](https://yarnpkg.com/getting-started/install)
-- [sbpf](https://github.com/blueshift-gg/sbpf) (assembler) and Rust (for the Mollusk tests)
-
-### Clone the Repository
-
-```bash
-git clone https://github.com/blueshift-gg/nanobuffer.git
-cd nanobuffer
-```
-
-### Install Dependencies
+Needs Node, Yarn, Rust, the Solana CLI and [sbpf](https://github.com/blueshift-gg/sbpf) 0.3.1.
 
 ```bash
 yarn install
+sbpf build && cargo test --release     # both programs on Mollusk, the fuzzer, the Rust crate and examples
+yarn test                              # the SDK: transaction sizes for legacy, v0 and v1; the embedded sigmabuffer
+SIGNER=key.json yarn validator         # a local validator with both programs and the example verifier
+SIGNER=key.json yarn test:e2e          # in another terminal: everything above, against it
+node scripts/check-docs.mjs            # every code sample in the docs is a line of a compiled example
 ```
 
-## SDK
+`SIGNER` is a keypair file for tests; make one with `solana-keygen new -o key.json`. Longer fuzz runs: `FUZZ_CASES=2000000 cargo test --release fuzz`. Mutation testing: `scripts/mutate.py nanobuffer`.
 
-Two framework-agnostic TypeScript packages, built on `@solana/codecs`. Every builder returns a Kit `Instruction`, which both `@solana/kit` and `@solana/web3.js` v3 accept as-is.
+The website is [blueshift-gg/nanobuffer-frontend](https://github.com/blueshift-gg/nanobuffer-frontend). `yarn deploy` and `yarn finalize` deploy nanobuffer and drop its upgrade authority. Pushing a `v*` tag publishes the crate and the npm package.
 
-| Package | Source | For |
-|---|---|---|
-| `@blueshift-gg/nanobuffer` | `sdk/ts/nanobuffer` | the shared program |
-| `@blueshift-gg/sigmabuffer` | `sdk/ts/sigmabuffer` | your own deployment, including deploying it from the SDK |
-
-Both share `sdk/ts/core.ts`, which each package bundles. `yarn build:sdk` builds both into `sdk/ts/*/dist`.
-
-```ts
-import { NanoBuffer } from "@blueshift-gg/nanobuffer";
-
-const buf = await NanoBuffer.create(data, { authority: signer, version: 1 });
-await buf.upload({ send, read });   // create, write in parallel, resend what's missing, check the sha256
-// ... your program reads buf.address ...
-await send(buf.close());            // deposit back to the authority
-```
-
-`upload` works with any client through two functions you pass in:
-- `send(plan)` signs and sends one transaction, and resolves once it has landed. Failures are fine: missing writes are sent again.
-- `read(address)` returns the account's data, or null if it doesn't exist.
-
-It creates the account (or picks up where an earlier upload stopped, if the account exists), sends every write at once, then reads the account back and resends whatever is missing, up to `rounds` times (default 5). Finally it checks the account's sha256 against your data. The deposit defaults to `rentExemption(size)`, mainnet's formula; pass `rent` to use your RPC's `getMinimumBalanceForRentExemption` instead. `concurrency` caps the transactions in flight, and `onProgress` reports how many are still missing.
-
-`SigmaBuffer` is the same, with your `programAddress`: `await SigmaBuffer.create(data, { authority, programAddress })`.
-
-#### The pieces `upload` uses
-
-Both planners extend `BufferPlanner`, which:
-- shards the data so every transaction is filled to the byte for the chosen format (`"legacy"`, `0`, or `1` for 4096-byte txv1);
-- requests the exact compute units each transaction consumes;
-- sets a loaded-accounts-data limit, rounded up to the 32 KiB page the cost model charges for, instead of the 64 MiB default.
-
-For legacy/v0 these limits are Compute Budget instructions inside `plan.instructions`. For v1 they're in `plan.config`.
-
-- `createAccount(lamports)`: creates the account with the first shard written (in nanobuffer, that write claims it).
-- `writes()`: one Write per remaining shard, to send in parallel.
-- `missingShards(accountData)`, `shardWrite(i)` and `pendingWrites(accountData)`: what hasn't landed yet, for resending.
-- `verify(accountData)`: compares the sha256 of the account's payload with the sha256 of the input (Web Crypto, no dependency).
-- `NanoBuffer` also has `assign(newAuthority)`; both have `close()`.
-
-Use these directly to control signing yourself. The website does, so that one wallet approval signs the create and the first writes together, and it rebroadcasts the same signed transactions until their blockhash expires.
-
-### Buffer addresses
-
-By default a buffer lives at a `createWithSeed` address: the System Program derives it from the authority, a seed and the program, so there is no buffer keypair to sign or keep. `create()` picks a random 12-character seed unless you pass `seed`, and `buf.seed` gives it back, so you can find the same buffer again later (the website uses this to resume an interrupted upload). To use a keypair instead, pass it as `buffer` to the constructor.
-
-nanobuffer's first Write claims the buffer without the buffer's signature, which is what makes seeded buffers possible. Always create a nanobuffer buffer and send its first Write in the same transaction, as `createAccount()` does: in between, anyone could claim it with their own key and close it for the deposit (AUDIT.md, A1).
-
-### Deploying a sigmabuffer without a toolchain
-
-`getSigmaBufferProgram(authority)` returns sigmabuffer's bytecode with your key compiled in, with no `sbpf` needed. The SDK embeds one build made with a placeholder key, and the function swaps that key's four `lddw` immediates for yours. A test checks the result is byte-identical to `sbpf build` for random keys. Regenerate the embedded build with `yarn build:sigma-template` after changing `sigmabuffer.s`.
-
-`getSigmaBufferDeployment` plans the upgradeable-loader deploy as one transaction (it fits a legacy one): create, initialize and fill the loader buffer, create the program account and deploy. Nothing depends on an earlier transaction, so wallets can simulate it before signing.
-
-Two keys are involved, and they can differ:
-
-- `authority`: the program's only writer, compiled into it. It's just an address and never signs the deploy, so it can be a key that lives on a server.
-- `deployer`: signs and pays for the deploy, and keeps the upgrade authority, so it can close the program later and recover its deposit. Pass `upgradeAuthority` to hand that to another address in the same transaction, or `immutable: true` to drop it so the program can never change.
-
-By default the program and the loader's buffer live at addresses derived from `deployer` (`createAccountWithSeed`), so `deployer` is the only signer. Pass `program` and `loaderBuffer` keypairs to deploy at a keypair's address instead. `getSigmaBufferAuthority(bytes)` reads the writer back out of a deployed program's bytecode.
-
-```ts
-const d = await getSigmaBufferDeployment({ authority: writerAddress, deployer: wallet, rent });
-for (const instructions of d.transactions) await send(instructions); // in order
-```
-
-### With Kit
-
-A `send` and `read` for `upload`:
-
-```ts
-const send = async (plan) => {
-    const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
-    const message = pipe(
-        createTransactionMessage({ version: 1 }),
-        (m) => setTransactionMessageFeePayerSigner(signer, m),
-        (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
-        (m) => (plan.config ? setTransactionMessageConfig(plan.config, m) : m),
-        (m) => appendTransactionMessageInstructions(plan.instructions, m),
-    );
-    await sendAndConfirm(await signTransactionMessageWithSigners(message), { commitment: "confirmed" });
-};
-const read = async (address) => {
-    const account = await fetchEncodedAccount(rpc, address, { commitment: "confirmed" });
-    return account.exists ? account.data : null;
-};
-```
-
-### With web3.js v3
-
-```ts
-const plan = buf.close();
-const message = new TransactionMessage({
-    payerKey: new PublicKey(signer.address),
-    instructions: plan.instructions,   // Kit instructions, accepted directly
-    recentBlockhash: blockhash,
-    transactionConfig: plan.config,    // v1 only
-}).compileToV0Message();
-const tx = new VersionedTransaction(message);
-await tx.sign([signer], { lastValidBlockHeight });
-await connection.sendRawTransaction(tx.serialize());
-```
-
-### Using a buffer from your program (Rust)
-
-Two small `no_std` crates for pinocchio programs, `nanobuffer` and `sigmabuffer` (in `sdk/rust`, soon on crates.io). They are zero-copy and never allocate.
-
-- **Read:** `from_account_view` borrows the buffer zero-copy and checks it in the same call. `NanoBuffer::from_account_view(account, &authority)` checks that nanobuffer owns it and that `authority` is its authority: anyone can create a nanobuffer buffer, so the authority is what makes it yours. `SigmaBuffer::from_account_view(account, &program_id)` checks that your program owns it, which is the whole check, since only your key can write. Then `data()` gives the bytes (and `authority()` the key, for nanobuffer).
-- **`from_account_view_unchecked`** is `unsafe` and skips every check, borrow tracking included, like pinocchio-token's. Use it only when you have already checked the account.
-- **Write, assign, close** by CPI. Write data is `[bytes][u32 tag]`, so `write` takes your bytes followed by 4 spare bytes (`TAG`) and fills in the tag in place. In both programs the first write to a fresh buffer is a plain write (in nanobuffer it also claims the buffer).
-- **`write_raw`** takes data that already ends in its tag, such as a slice of your own instruction data, and passes it through read-only, with no copy. It refuses anything shorter than the tag, which nanobuffer would read as another instruction.
-- **`NanoBuffer::assign(buffer, authority, new_authority)`** hands a nanobuffer buffer to another key.
-
-```rust
-let buf = NanoBuffer::from_account_view(buffer, &MY_AUTHORITY)?;
-if buf.data() != b"gm" {
-    return Err(ProgramError::InvalidAccountData);
-}
-
-// sigmabuffer: only your key can write, so the owner check is the whole check
-let buf = SigmaBuffer::from_account_view(buffer, &MY_SIGMABUFFER)?;
-
-// By CPI: the data is the bytes plus 4 spare bytes
-NanoBuffer::write(buffer, authority, 0, &mut *b"g\0\0\0\0")?; // claims a fresh buffer
-NanoBuffer::write(buffer, authority, 1, &mut *b"m\0\0\0\0")?;
-NanoBuffer::close(buffer, authority)?; // drop any borrow of the buffer first
-```
-
-Complete example programs, in Rust and TypeScript, are in `examples/`. `cargo test examples` builds the Rust ones and runs them against both programs, along with a test program (`examples/rust/sdk-tests`) that drives every CPI helper.
-
-## Testing
-
-Program tests (Mollusk, no validator needed). These cover every instruction, every rejection path and large instruction data, across the current and legacy input layouts, for both programs. They also include a differential fuzzer against a reference model of each program, and print CU tables. The single-authority tests build the program from source with a test key (`sbpf` must be on `PATH`):
-
-```bash
-sbpf build && cargo test --release -- --nocapture
-FUZZ_CASES=2000000 FUZZ_SEED=7 cargo test --release fuzz -- --nocapture   # long fuzz run, both programs
-scripts/mutate.py nanobuffer   # mutation testing; also: scripts/mutate.py sigmabuffer
-```
-
-SDK tests (vitest). These check that every planned transaction's size matches what Kit and web3.js v3 actually serialize, for legacy, v0 and v1:
-
-```bash
-yarn test
-```
-
-End-to-end against a local validator (Kit and web3.js v3). `yarn validator` loads the canonical program at its real address, plus a sigmabuffer build for your signer (`SIGNER`, default `~/.config/solana/id.json`):
-
-```bash
-yarn validator        # in one terminal
-yarn test:e2e         # in another
-```
-
-## Website
-
-The website lives in its own repository, [blueshift-gg/nanobuffer-frontend](https://github.com/blueshift-gg/nanobuffer-frontend). With it, anyone can fill a nanobuffer buffer from their wallet and close it to reclaim the rent, or deploy their own sigmabuffer in the browser and upload to it.
-
-## Deploying a sigmabuffer without a toolchain
-
-`getSigmaBufferProgram(authority)` returns sigmabuffer's bytecode with your key compiled in, with no `sbpf` needed. The SDK embeds one build made with a placeholder key, and the function swaps that key's four `lddw` immediates for yours. A test checks the result is byte-identical to `sbpf build` for random keys. Regenerate the embedded build with `yarn build:sigma-template` after changing `sigmabuffer.s`.
-
-`getSigmaBufferDeployment` plans the upgradeable-loader deploy as one transaction (it fits a legacy one): create, initialize and fill the loader buffer, create the program account and deploy. Nothing depends on an earlier transaction, so wallets can simulate it before signing.
-
-Two keys are involved, and they can differ:
-
-- `authority`: the program's only writer, compiled into it. It's just an address and never signs the deploy, so it can be a key that lives on a server.
-- `deployer`: signs and pays for the deploy, and keeps the upgrade authority, so it can close the program later and recover its deposit. Pass `upgradeAuthority` to hand that to another address in the same transaction, or `immutable: true` to drop it so the program can never change.
-
-By default the program and the loader's buffer live at addresses derived from `deployer` (`createAccountWithSeed`), so `deployer` is the only signer. Pass `program` and `loaderBuffer` keypairs to deploy at a keypair's address instead. `getSigmaBufferAuthority(bytes)` reads the writer back out of a deployed program's bytecode.
-
-```ts
-const d = await getSigmaBufferDeployment({ authority: writerAddress, deployer: wallet, rent });
-for (const instructions of d.transactions) await send(instructions); // in order
-```
-
-### With Kit
-
-A `send` and `read` for `upload`:
-
-```ts
-const send = async (plan) => {
-    const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
-    const message = pipe(
-        createTransactionMessage({ version: 1 }),
-        (m) => setTransactionMessageFeePayerSigner(signer, m),
-        (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
-        (m) => (plan.config ? setTransactionMessageConfig(plan.config, m) : m),
-        (m) => appendTransactionMessageInstructions(plan.instructions, m),
-    );
-    await sendAndConfirm(await signTransactionMessageWithSigners(message), { commitment: "confirmed" });
-};
-const read = async (address) => {
-    const account = await fetchEncodedAccount(rpc, address, { commitment: "confirmed" });
-    return account.exists ? account.data : null;
-};
-```
-
-### With web3.js v3
-
-```ts
-const plan = buf.close();
-const message = new TransactionMessage({
-    payerKey: new PublicKey(signer.address),
-    instructions: plan.instructions,   // Kit instructions, accepted directly
-    recentBlockhash: blockhash,
-    transactionConfig: plan.config,    // v1 only
-}).compileToV0Message();
-const tx = new VersionedTransaction(message);
-await tx.sign([signer], { lastValidBlockHeight });
-await connection.sendRawTransaction(tx.serialize());
-```
-
-### Using a buffer from your program (Rust)
-
-Two small `no_std` crates for pinocchio programs, `nanobuffer` and `sigmabuffer` (in `sdk/rust`, soon on crates.io). They are zero-copy and never allocate.
-
-- **Read:** `from_account_view` borrows the buffer zero-copy and checks it in the same call. `NanoBuffer::from_account_view(account, &authority)` checks that nanobuffer owns it and that `authority` is its authority: anyone can create a nanobuffer buffer, so the authority is what makes it yours. `SigmaBuffer::from_account_view(account, &program_id)` checks that your program owns it, which is the whole check, since only your key can write. Then `data()` gives the bytes (and `authority()` the key, for nanobuffer).
-- **`from_account_view_unchecked`** is `unsafe` and skips every check, borrow tracking included, like pinocchio-token's. Use it only when you have already checked the account.
-- **Write, assign, close** by CPI. Write data is `[bytes][u32 tag]`, so `write` takes your bytes followed by 4 spare bytes (`TAG`) and fills in the tag in place. In both programs the first write to a fresh buffer is a plain write (in nanobuffer it also claims the buffer).
-- **`write_raw`** takes data that already ends in its tag, such as a slice of your own instruction data, and passes it through read-only, with no copy. It refuses anything shorter than the tag, which nanobuffer would read as another instruction.
-- **`NanoBuffer::assign(buffer, authority, new_authority)`** hands a nanobuffer buffer to another key.
-
-```rust
-let buf = NanoBuffer::from_account_view(buffer, &MY_AUTHORITY)?;
-if buf.data() != b"gm" {
-    return Err(ProgramError::InvalidAccountData);
-}
-
-// sigmabuffer: only your key can write, so the owner check is the whole check
-let buf = SigmaBuffer::from_account_view(buffer, &MY_SIGMABUFFER)?;
-
-// By CPI: the data is the bytes plus 4 spare bytes
-NanoBuffer::write(buffer, authority, 0, &mut *b"g\0\0\0\0")?; // claims a fresh buffer
-NanoBuffer::write(buffer, authority, 1, &mut *b"m\0\0\0\0")?;
-NanoBuffer::close(buffer, authority)?; // drop any borrow of the buffer first
-```
-
-Complete example programs, in Rust and TypeScript, are in `examples/`. `cargo test examples` builds the Rust ones and runs them against both programs, along with a test program (`examples/rust/sdk-tests`) that drives every CPI helper.
-
-## Testing
-
-Program tests (Mollusk, no validator needed). These cover every instruction, every rejection path and large instruction data, across the current and legacy input layouts, for both programs. They also include a differential fuzzer against a reference model of each program, and print CU tables. The single-authority tests build the program from source with a test key (`sbpf` must be on `PATH`):
-
-```bash
-sbpf build && cargo test --release -- --nocapture
-FUZZ_CASES=2000000 FUZZ_SEED=7 cargo test --release fuzz -- --nocapture   # long fuzz run, both programs
-scripts/mutate.py nanobuffer   # mutation testing; also: scripts/mutate.py sigmabuffer
-```
-
-SDK tests (vitest). These check that every planned transaction's size matches what Kit and web3.js v3 actually serialize, for legacy, v0 and v1:
-
-```bash
-yarn test
-```
-
-End-to-end against a local validator (Kit and web3.js v3). `yarn validator` loads the canonical program at its real address, plus a sigmabuffer build for your signer (`SIGNER`, default `~/.config/solana/id.json`):
-
-```bash
-yarn validator        # in one terminal
-yarn test:e2e         # in another
-```
-
-## Website
-
-`web/` is a Vite + React app. With it, anyone can:
-- fill a nanobuffer buffer with a file or some text from their wallet, then close it to reclaim the rent;
-- deploy their own sigmabuffer in the browser, then upload to it.
-
-It uses Wallet Standard wallets, and each batch of writes needs one wallet approval. On devnet and localnet it also offers a throwaway wallet funded by the faucet.
-
-```bash
-yarn web          # dev server; add ?cluster=localnet|devnet|mainnet
-yarn web:build    # static files in web/dist, host anywhere
-```
-
-The site checks that nanobuffer is deployed on the chosen network, and blocks uploads with an explanation if it isn't.
-
-## Deploying
-
-- **nanobuffer:** `yarn deploy` deploys `deploy/nanobuffer.so` with `deploy/nanobuffer-keypair.json` as the program id. Put the `Buffer3k6…` keypair there first (`deploy/*-keypair.json` is gitignored). Once it's live and checked, `yarn finalize` drops the upgrade authority so it can never change.
-- **sigmabuffer:** see [sigmabuffer](#sigmabuffer).
-
-## Releasing
-
-Pushing a `v*` tag publishes both crates (`nanobuffer`, `sigmabuffer`) to crates.io and both packages (`@blueshift-gg/nanobuffer`, `@blueshift-gg/sigmabuffer`) to npm, through trusted publishing (no tokens stored in GitHub). The tag must match every crate and package version; a version that's already published is skipped. An `npm-v*` tag publishes only the npm packages.
-
-```bash
-git tag v0.1.0 && git push origin v0.1.0
-```
-
-## Contributing
-
-Contributions to `nanobuffer` are welcome! If you have any ideas for improvements or have found bugs, feel free to open an issue or submit a pull request.
-
-## License
-
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+MIT. See [LICENSE](LICENSE).

@@ -1,16 +1,19 @@
 # @blueshift-gg/nanobuffer
 
-Upload data to [nanobuffer](https://github.com/blueshift-gg/nanobuffer), the shared, permissionless Solana buffer program: parallel writes, exact-size transactions, self-healing uploads, sha256 verification. Every builder returns a Kit `Instruction`, which `@solana/kit` and `@solana/web3.js` v3 both accept.
+Send a Solana program an argument of any size, or publish data for programs to read.
 
 ```ts
-import { NanoBuffer } from "@blueshift-gg/nanobuffer";
-
-const buf = await NanoBuffer.create(data, { authority: signer, version: 1 });
-await buf.upload({ send, read }); // create, write in parallel, resend what's missing, check the sha256
-// ... your program reads buf.address ...
-await send(buf.close());          // deposit back to the authority
+await sendWithArgument(client, proof, (argument) => [
+    { programAddress: VERIFIER, accounts: argument.accounts, data: Uint8Array.from([...hash, ...argument.data]) },
+]);
 ```
 
-`send(plan)` signs and sends one transaction; `read(address)` returns an account's data or null. See the [repository](https://github.com/blueshift-gg/nanobuffer) for a Kit `send`/`read` and the full API.
+If the argument fits the transaction it travels inline. If not, it is uploaded to a buffer account, and your instructions and the buffer's close go in one transaction, so the deposit comes back. The program reads it with `nanobuffer::argument` (crate `nanobuffer`).
+
+```ts
+const buffer = await publish(client, "table", table);
+```
+
+`client` is a Kit client with a payer and an RPC. Options, errors, recovery, wallets, web3.js and the plan layer are in the [repository](https://github.com/blueshift-gg/nanobuffer#in-your-client). `@blueshift-gg/nanobuffer/sigma` deploys your own single-writer copy.
 
 License: MIT

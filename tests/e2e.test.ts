@@ -211,6 +211,15 @@ describe("e2e: an argument of any size", () => {
         expect((await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value).toBe(before);
     });
 
+    it("says so, before spending, when the program isn't on this cluster", async () => {
+        const large = new Uint8Array(randomBytes(9_000));
+        const before = (await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value;
+        const absent = (await generateKeyPairSigner()).address;
+        const error: UploadError = await sendWithArgument(client, large, { program: absent }, verify(await sha256(large))).then(() => null as never, (e) => e);
+        expect([error.reason, error.message]).toEqual(["create", `the program ${absent} isn't deployed on this cluster`]);
+        expect((await client.rpc.getBalance(signer.address, { commitment: "confirmed" }).send()).value).toBe(before);
+    });
+
     it("is not blocked by lamports a stranger sent to the buffer's address", async () => {
         const proof = new Uint8Array(randomBytes(9_000));
         const target = await bufferOf(proof);

@@ -1,11 +1,13 @@
 # nanobuffer
 
-Read, write and close [nanobuffer](https://github.com/blueshift-gg/nanobuffer) buffers from a Solana program. `no_std`, zero-copy, never allocates.
+Write your Solana program as if transactions had no size limit. `no_std`, zero-copy reads, never allocates.
 
 ```rust
-let data = nanobuffer::read(buffer, &MY_AUTHORITY)?;
+let proof = nanobuffer::argument(inline, accounts)?;
 ```
 
-`read` checks that nanobuffer owns the account and that `MY_AUTHORITY` wrote it. The [repository](https://github.com/blueshift-gg/nanobuffer#in-your-program) covers Anchor, CPI and sigmabuffer.
+`inline` is the rest of your instruction data and `accounts` the accounts after your own. A client that sends with `sendWithArgument` (npm `@blueshift-gg/nanobuffer`) puts the argument inline when it fits the transaction, and in a buffer account whose authority signs when it doesn't. Your handler is the same either way.
+
+For data someone publishes for programs to read, for checks spread over several transactions, for Anchor and for CPI, see the [repository](https://github.com/blueshift-gg/nanobuffer#in-your-program).
 
 License: MIT

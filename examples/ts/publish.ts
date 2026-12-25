@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createClient } from "@solana/kit";
 import { solanaRpc } from "@solana/kit-plugin-rpc";
 import { signerFromFile } from "@solana/kit-plugin-signer";
-import { UploadError, findBuffers, getCloseInstruction, getWriteInstruction, publish } from "@blueshift-gg/nanobuffer";
+import { UploadError, closeBuffers, findBuffers, getWriteInstruction, publish } from "@blueshift-gg/nanobuffer";
 
 const client = await createClient()
     .use(signerFromFile(process.env.SIGNER!))
@@ -33,8 +33,10 @@ try {
 // Or patch bytes yourself. Writes in one transaction land together.
 await client.sendTransaction([getWriteInstruction({ ...buffer, offset: 0, bytes: new Uint8Array([7]) })]);
 
-// Every account this key still has a deposit in, and how to get it back.
-for (const { address, size, deposit } of await findBuffers(client.rpc, { authority: client.payer.address })) {
-    console.log(address, size, deposit);
-    await client.sendTransaction([getCloseInstruction({ address, authority: client.payer })]);
-}
+// Everything this key still has a deposit in: published accounts and unfinished uploads alike.
+const open = await findBuffers(client.rpc, { authority: client.payer.address });
+console.log(open);
+
+// Close the ones you choose, and get their deposits back.
+const refunded = await closeBuffers(client, open);
+console.log("refunded", refunded);
