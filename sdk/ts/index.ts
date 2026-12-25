@@ -1,9 +1,7 @@
 /**
- * Both SDKs in one module, for this repo's website and tests. Published as
- * two packages: `@blueshift-gg/nanobuffer` (sdk/ts/nanobuffer) and
- * `@blueshift-gg/sigmabuffer` (sdk/ts/sigmabuffer), each with the shared core.
+ * @blueshift-gg/nanobuffer: put data too big for one transaction in an
+ * account your Solana program can read, then close it and get the deposit
+ * back. For your own single-authority deployment, see `./sigma`.
  */
-export * from "./core";
-export * from "./nanobuffer/nanobuffer";
-export * from "./sigmabuffer/sigmabuffer";
-export * from "./sigmabuffer/loader";
+export { NANOBUFFER_ERRORS, NANOBUFFER_PROGRAM_ADDRESS, getAssignInstruction, getCloseInstruction, getWriteInstruction, type BufferAccounts } from "./program";
+export { UploadError, findBuffers, planUpload, upload, type KitClient, type PlanOptions, type Transport, type UploadOptions, type UploadPlan, type UploadTransaction } from "./upload";
