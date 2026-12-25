@@ -136,6 +136,15 @@ If your own instructions fail, the buffer is closed, the deposit comes back, and
 
 Don't run two calls for the same buffer at once: each resends what the other is writing, and with a named buffer a late write from one can overwrite the other's data.
 
+What the one call does, in order, with nothing hidden:
+
+1. **Look**: read the buffer account.
+2. **Decide**: `upload.next(accountData)`, the transactions still needed.
+3. **Sign**: one call to your signer per batch of up to 150.
+4. **Send**, wait until each transaction is confirmed or its blockhash has expired, and look again.
+
+When nothing is needed, your transaction goes out. A batch whose transactions expire is signed again, missing ones only; after three batches in a row that land nothing the call stops with `incomplete` instead of asking again. One key names the whole job: the buffer's address, which comes from the authority, the program and the seed. A plan is a pure function of the data and the options, so to carry on in another process or after a reload you keep the seed (or nothing, when it comes from the data) and plan again.
+
 ### publish
 
 `publish(client, name, data, options?)` resolves to `{ address, authority, program? }`, which is what the instruction builders take. The address depends only on the authority, the name (at most 32 characters) and the program, so your program can hold it as a constant.
@@ -214,6 +223,14 @@ await client.sendTransaction(transaction);
 ```
 
 `planUpload(data, options)` is the upload alone, which is what `publish` carries out: `address`, `deposit`, `create`, `writes[]`, `close`, `missing(accountData)` and `next(accountData)`. Never send a nanobuffer create without a write in the same transaction. `NANOBUFFER_ERRORS` turns a custom error code into a message.
+
+### What the SDK does not do
+
+- It does not order writes, version data, or make a multi-transaction update atomic.
+- It does not close anything you didn't pass to it, and it cannot tell an abandoned upload from a published account.
+- It does not keep state outside the chain: no files, no local storage. A process that dies leaves its buffer for the next run.
+- It does not hand back signed transactions after an error. Rerunning asks the signer again for what is still missing.
+- It does not set a priority fee (pass `computeUnitPrice`), pick a transaction version for a wallet (pass `version`), or cancel on a signal.
 
 ## Your own sigmabuffer
 
