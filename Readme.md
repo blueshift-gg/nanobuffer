@@ -17,6 +17,8 @@ await nano
 ```rust
 let proof = Data::from_instruction(inline, accounts)?;
 if solana_sha256_hasher::hash(&proof).as_ref() != expected {
+    return Err(ProgramError::InvalidInstructionData);
+}
 ```
 
 If the proof fits the transaction, it travels inline. If not, it is written to a buffer account first, and your instruction and the buffer's close go in one transaction, so the deposit comes back. That example is whole in [`examples/ts/write.ts`](examples/ts/write.ts) and [`examples/rust/nanobuffer`](examples/rust/nanobuffer/src/lib.rs).
@@ -44,7 +46,7 @@ A nanobuffer's authority is who can change or close it now, like a loader buffer
 let proof = Data::from_instruction(inline, accounts)?;
 ```
 
-`inline` is the rest of your instruction data and `accounts` the accounts after your own. No accounts: the data is `inline`. Exactly `[buffer]` and nothing inline: it is the buffer's. Anything else is `InvalidArgument`. It derefs to the bytes.
+`inline` is the rest of your instruction data and `accounts` the accounts after your own. No accounts: the data is `inline`. Exactly `[buffer]` and nothing inline: it is the buffer's. Anything else is `InvalidArgument`. `proof` derefs to the bytes.
 
 A buffer alone:
 
@@ -102,7 +104,11 @@ Without a callback the buffer stays open for programs to read. With a `seed` it 
 const buffer = await nano.write(table, { seed: "table" }).send([signer]);
 ```
 
-Writing again under the same seed sends only the chunks that changed. Three things to know: only one transaction is atomic, so an update of several chunks can be read half done; nothing orders writes, so one that lands late overwrites a newer one; and data of another size closes and recreates the account, which for a moment doesn't exist.
+Writing again under the same seed sends only the chunks that changed. Three limits:
+
+- An update of several chunks can be read half done: only one transaction is atomic.
+- Nothing orders writes, so one that lands late overwrites a newer one.
+- Data of another size closes and recreates the account, which for a moment doesn't exist.
 
 ### When it goes wrong
 
@@ -125,6 +131,8 @@ await nano.close(...open.map((b) => b.address)).send([signer]);
 ```
 
 ### The steps, yourself
+
+`write` here is any `nano.write(...)` you haven't sent, and `client` your own RPC client:
 
 ```ts
 let plan = await write.transactions([signer]);
@@ -160,7 +168,7 @@ const sigma = await SigmaBuffer.deploy({ authority: signer.address }, { rpc }).s
 const again = new SigmaBuffer(sigma.program, { rpc });
 ```
 
-It has the same `write`, `close`, `read` and `list`. With the toolchain: `yarn build:sigma <PUBKEY or keypair.json>`, then `solana program deploy deploy/sigmabuffer-<PUBKEY>.so`.
+It has the same `write`, `close`, `read` and `list`.
 
 ## The programs
 
@@ -246,7 +254,7 @@ Data shorter than the 4-byte offset carries no Write, so it closes. There is one
 
 ## Development
 
-Needs Node, Yarn, Rust (tested with 1.98.1), the Solana CLI with `cargo-build-sbf`, and [sbpf](https://github.com/blueshift-gg/sbpf) 0.3.1 exactly (`cargo install --locked sbpf --version 0.3.1`); with another version, or none on `PATH`, the sigmabuffer tests failed for us.
+Needs Node, Yarn, Rust (tested with 1.98.1), the Solana CLI with `cargo-build-sbf`, and [sbpf](https://github.com/blueshift-gg/sbpf) 0.3.1 exactly (`cargo install --locked sbpf --version 0.3.1`).
 
 ```bash
 yarn install
