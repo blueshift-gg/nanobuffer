@@ -10,7 +10,6 @@ members = ["nanobuffer", "sigmabuffer", "sdk-tests"]
 pinocchio = "0.12"
 solana-address = { version = "2", features = ["decode"] }
 nanobuffer = { path = "../../sdk/rust/nanobuffer" }
-sigmabuffer = { path = "../../sdk/rust/sigmabuffer" }
 
 [profile.release]
 overflow-checks = true

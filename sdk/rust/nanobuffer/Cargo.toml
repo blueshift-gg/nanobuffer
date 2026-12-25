@@ -2,7 +2,7 @@
 name = "nanobuffer"
 version = "0.1.0"
 edition.workspace = true
-description = "Read, write, assign and close nanobuffer buffers from a pinocchio program"
+description = "Read, write and close nanobuffer and sigmabuffer buffers from a Solana program"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
