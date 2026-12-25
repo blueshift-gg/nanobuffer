@@ -18,6 +18,7 @@ import {
     createSolanaRpcSubscriptions,
     createTransactionMessage,
     generateKeyPairSigner,
+    getAddressDecoder,
     address,
     getSignatureFromTransaction,
     pipe,
@@ -30,7 +31,7 @@ import {
     type KeyPairSigner,
 } from "@solana/kit";
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { NanoBuffer, SigmaBuffer, getSigmaBufferDeployment, rentExemption, type BufferPlannerOptions, type TransactionPlan, type TransactionVersion } from "../sdk/ts";
+import { NanoBuffer, SigmaBuffer, getSigmaBufferAuthority, getSigmaBufferDeployment, rentExemption, type BufferPlannerOptions, type TransactionPlan, type TransactionVersion } from "../sdk/ts";
 
 const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8899";
 const WS_URL = RPC_URL.replace(/^http/, "ws").replace(/:8899\b/, ":8900");
@@ -198,30 +199,52 @@ describe("sigmabuffer e2e: wrong signer", () => {
     });
 });
 
-describe.each([false, true])("sigmabuffer e2e: deploy from the SDK alone (immutable %s)", (immutable) => {
+describe.each([
+    { name: "the deployer writes", separateWriter: false, immutable: false, handOver: false, keypairs: false },
+    { name: "immutable, keypair addresses", separateWriter: false, immutable: true, handOver: false, keypairs: true },
+    { name: "a separate writer, upgrades handed to it", separateWriter: true, immutable: false, handOver: true, keypairs: false },
+])("sigmabuffer e2e: deploy from the SDK alone ($name)", ({ separateWriter, immutable, handOver, keypairs }) => {
     it("builds, deploys and uses a brand-new sigmabuffer in one transaction, with no toolchain", async () => {
-        const authority = await createKeyPairSignerFromBytes(keypairBytes(process.env.SIGNER ?? `${homedir()}/.config/solana/id.json`));
-        const [program, loaderBuffer, buffer] = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
+        const deployer = await createKeyPairSignerFromBytes(keypairBytes(process.env.SIGNER ?? `${homedir()}/.config/solana/id.json`));
+        const [program, loaderBuffer, buffer, other] = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
+        // The writer never signs the deploy: it can be a key that lives elsewhere.
+        const writer = separateWriter ? other : deployer;
         const rent = (space: number) => rpc.getMinimumBalanceForRentExemption(BigInt(space)).send();
-        const deployment = await getSigmaBufferDeployment({ authority, program, loaderBuffer, rent, immutable });
+        const deployment = await getSigmaBufferDeployment({
+            authority: writer.address,
+            deployer,
+            ...(keypairs ? { program, loaderBuffer } : {}),
+            rent,
+            immutable,
+            upgradeAuthority: handOver ? writer.address : undefined,
+        });
         expect(deployment.transactions.length).toBe(1);
         for (const instructions of deployment.transactions) {
-            await send({ instructions, computeUnitLimit: 0, loadedAccountsDataSizeLimit: 0, size: 0 }, authority, 0);
+            await send({ instructions, computeUnitLimit: 0, loadedAccountsDataSizeLimit: 0, size: 0 }, deployer, 0);
         }
-        const { value: info } = await rpc.getAccountInfo(program.address, { encoding: "base64", commitment: "confirmed" }).send();
+        expect(deployment.programAddress === program.address).toBe(keypairs);
+        const { value: info } = await rpc.getAccountInfo(deployment.programAddress, { encoding: "base64", commitment: "confirmed" }).send();
         expect(info?.executable).toBe(true);
-        // ProgramData: byte 12 says whether an upgrade authority remains.
-        const programData = await accountData(deployment.programDataAddress);
-        expect(programData![12]).toBe(immutable ? 0 : 1);
+        // ProgramData: byte 12 says whether an upgrade authority remains, 13..45 is it, then the program.
+        const programData = (await accountData(deployment.programDataAddress))!;
+        expect(programData[12]).toBe(immutable ? 0 : 1);
+        if (!immutable) expect(getAddressDecoder().decode(programData.subarray(13, 45))).toBe(handOver ? writer.address : deployer.address);
+        expect(getSigmaBufferAuthority(programData.subarray(45))).toBe(writer.address);
 
         // A program is usable from the slot after it was deployed.
         await new Promise((r) => setTimeout(r, 1_000));
         const data = new Uint8Array(randomBytes(5_000));
-        const sigma = new SigmaBuffer(data, { buffer, authority, programAddress: program.address });
-        await send(sigma.createAccount(await rent(sigma.size)), authority, 0);
-        await Promise.all(sigma.writes().map((plan) => send(plan, authority, 0)));
+        const sigma = new SigmaBuffer(data, { buffer, authority: writer, payer: deployer, programAddress: deployment.programAddress });
+        await send(sigma.createAccount(await rent(sigma.size)), deployer, 0);
+        await Promise.all(sigma.writes().map((plan) => send(plan, deployer, 0)));
         expect(sigma.isComplete((await accountData(buffer.address))!)).toBe(true);
-        await send(sigma.close(), authority, 0);
+        if (separateWriter) {
+            // The deployer isn't the writer, so its writes are refused.
+            const intruder = new SigmaBuffer(new Uint8Array(8).fill(7), { buffer, authority: deployer, programAddress: deployment.programAddress });
+            const err: any = await send(intruder.pendingWrites(new Uint8Array(8))[0]!, deployer, 0).then(() => null, (e) => e);
+            expect(err?.cause?.context?.code, String(err?.cause ?? err)).toBe(1);
+        }
+        await send(sigma.close(), deployer, 0);
         expect(await accountData(buffer.address)).toBeNull();
     });
 });

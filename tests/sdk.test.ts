@@ -15,6 +15,7 @@ import {
     setTransactionMessageLifetimeUsingBlockhash,
     type Address,
     type Blockhash,
+    createAddressWithSeed,
 } from "@solana/kit";
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import {
@@ -24,7 +25,9 @@ import {
     LEGACY_TRANSACTION_SIZE_LIMIT,
     SigmaBuffer,
     getSigmaBufferDeployment,
+    getSigmaBufferAuthority,
     getSigmaBufferProgram,
+    LOADER_V3_PROGRAM_ADDRESS,
     getTransactionSize,
     toHex,
     NanoBuffer,
@@ -370,15 +373,67 @@ describe("nanobuffer SDK", () => {
         expect(() => getSigmaBufferProgram(getAddressDecoder().decode(new Uint8Array(32)))).to.throw(/zero key/);
     });
 
-    it("plans a sigmabuffer deployment as one legacy transaction", async () => {
-        const { generateKeyPairSigner } = await import("@solana/kit");
-        const [authority, program, loaderBuffer] = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
-        for (const immutable of [false, true]) {
-            const d = await getSigmaBufferDeployment({ authority, program, loaderBuffer, rent: () => 1_000_000n, immutable });
-            expect(d.programAddress).to.equal(program.address);
-            expect(d.transactions.length).to.equal(1);
-            for (const ixs of d.transactions) expect(getTransactionSize(authority.address, ixs, "legacy")).to.be.at.most(LEGACY_TRANSACTION_SIZE_LIMIT);
+    it("reads the authority back out of sigmabuffer bytecode, and nothing else", () => {
+        for (let i = 0; i < 5; i++) {
+            const key = randomAddress();
+            const elf = getSigmaBufferProgram(key);
+            expect(getSigmaBufferAuthority(elf)).to.equal(key);
+            // ProgramData can be longer than the program: trailing zeroes are fine.
+            const padded = new Uint8Array(elf.length + 16);
+            padded.set(elf);
+            expect(getSigmaBufferAuthority(padded)).to.equal(key);
+            padded[elf.length + 3] = 1;
+            expect(getSigmaBufferAuthority(padded)).to.equal(null);
+            // Any byte outside the key changed: not sigmabuffer.
+            for (let at = 0; at < elf.length; at += 37) {
+                const bent = elf.slice();
+                bent[at] ^= 1;
+                const got = getSigmaBufferAuthority(bent);
+                if (got !== null) expect(got).to.not.equal(key); // a key byte flipped: a different, valid authority
+            }
+            expect(getSigmaBufferAuthority(elf.subarray(0, elf.length - 1))).to.equal(null);
         }
+        expect(getSigmaBufferAuthority(readFileSync("deploy/nanobuffer.so"))).to.equal(null);
+    });
+
+    it("plans a sigmabuffer deployment as one legacy transaction, writer and deployer apart", async () => {
+        const { generateKeyPairSigner } = await import("@solana/kit");
+        const [deployer, program, loaderBuffer] = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
+        const writer = randomAddress();
+        const heir = randomAddress();
+        const cases = [
+            { authority: deployer.address, extra: 0 },
+            { authority: writer, extra: 0 },
+            { authority: writer, immutable: true, extra: 1 },
+            { authority: writer, upgradeAuthority: heir, extra: 1 },
+            { authority: writer, upgradeAuthority: deployer.address, extra: 0 }, // already the deployer: nothing to hand over
+        ];
+        for (const [i, { extra, ...input }] of cases.entries()) {
+            // Alternate keypair addresses and (the default) addresses derived from the deployer.
+            const keypairs = i % 2 === 0;
+            const d = await getSigmaBufferDeployment({ ...input, deployer, ...(keypairs ? { program, loaderBuffer } : { programSeed: "my-program" }), rent: () => 1_000_000n });
+            if (keypairs) expect(d.programAddress).to.equal(program.address);
+            else {
+                expect(d.programSeed).to.equal("my-program");
+                expect(d.programAddress).to.equal(await createAddressWithSeed({ baseAddress: deployer.address, programAddress: LOADER_V3_PROGRAM_ADDRESS, seed: "my-program" }));
+            }
+            expect(getSigmaBufferAuthority(d.program)).to.equal(input.authority);
+            expect(d.transactions.length).to.equal(1);
+            const ixs = d.transactions[0]!;
+            expect(ixs.length).to.equal(6 + extra);
+            expect(getTransactionSize(deployer.address, ixs, "legacy")).to.be.at.most(LEGACY_TRANSACTION_SIZE_LIMIT);
+            // The writer never has to sign: only the deployer does, plus any keypairs given.
+            const signers = new Set(ixs.flatMap((ix) => (ix.accounts ?? []).filter((a) => a.role >= 2).map((a) => a.address)));
+            expect([...signers].sort()).to.deep.equal((keypairs ? [deployer.address, program.address, loaderBuffer.address] : [deployer.address]).sort());
+            if (extra) {
+                const last = ixs.at(-1)!;
+                expect(last.programAddress).to.equal(LOADER_V3_PROGRAM_ADDRESS);
+                expect(last.accounts!.map((a) => a.address)).to.deep.equal(
+                    input.upgradeAuthority ? [d.programDataAddress, deployer.address, heir] : [d.programDataAddress, deployer.address],
+                );
+            }
+        }
+        await expect(getSigmaBufferDeployment({ authority: writer, deployer, program, loaderBuffer, rent: () => 1n, immutable: true, upgradeAuthority: heir })).rejects.toThrow(/not both/);
     });
 
     it("verifies uploads by sha256 and finds the missing shards", async () => {

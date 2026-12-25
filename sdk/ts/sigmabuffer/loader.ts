@@ -93,10 +93,14 @@ export function getCloseProgramInstruction(input: { program: Address; programDat
 }
 
 /** SetAuthority with no new authority: the program can never be upgraded or closed. */
+/** SetAuthority on a program: hands upgrades to `newAuthority`, which needn't sign, or, without one, makes the program immutable. */
+export function getSetUpgradeAuthorityInstruction(input: { programData: Address; authority: AddressOrSigner; newAuthority?: Address }): BufferInstruction {
+    const accounts = [meta(input.programData, AccountRole.WRITABLE), meta(input.authority, AccountRole.READONLY_SIGNER)];
+    if (input.newAuthority) accounts.push(meta(input.newAuthority, AccountRole.READONLY));
+    return instruction(LOADER_V3_PROGRAM_ADDRESS, accounts, tagEncoder.encode({ tag: 4 }));
+}
+
+/** SetAuthority with no new authority: the program can never change or be closed. */
 export function getMakeImmutableInstruction(input: { programData: Address; authority: AddressOrSigner }): BufferInstruction {
-    return instruction(
-        LOADER_V3_PROGRAM_ADDRESS,
-        [meta(input.programData, AccountRole.WRITABLE), meta(input.authority, AccountRole.READONLY_SIGNER)],
-        tagEncoder.encode({ tag: 4 }),
-    );
+    return getSetUpgradeAuthorityInstruction(input);
 }

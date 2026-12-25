@@ -183,10 +183,17 @@ nanobuffer's first Write claims the buffer without the buffer's signature, which
 
 `getSigmaBufferProgram(authority)` returns sigmabuffer's bytecode with your key compiled in, with no `sbpf` needed. The SDK embeds one build made with a placeholder key, and the function swaps that key's four `lddw` immediates for yours. A test checks the result is byte-identical to `sbpf build` for random keys. Regenerate the embedded build with `yarn build:sigma-template` after changing `sigmabuffer.s`.
 
-`getSigmaBufferDeployment` plans the upgradeable-loader deploy as one transaction (it fits a legacy one): create, initialize and fill the loader buffer, create the program account, deploy, and, with `immutable: true`, drop the upgrade authority so it can never change. Left upgradeable, you can close it later and recover its deposit. Nothing depends on an earlier transaction, so wallets can simulate it before signing.
+`getSigmaBufferDeployment` plans the upgradeable-loader deploy as one transaction (it fits a legacy one): create, initialize and fill the loader buffer, create the program account and deploy. Nothing depends on an earlier transaction, so wallets can simulate it before signing.
+
+Two keys are involved, and they can differ:
+
+- `authority`: the program's only writer, compiled into it. It's just an address and never signs the deploy, so it can be a key that lives on a server.
+- `deployer`: signs and pays for the deploy, and keeps the upgrade authority, so it can close the program later and recover its deposit. Pass `upgradeAuthority` to hand that to another address in the same transaction, or `immutable: true` to drop it so the program can never change.
+
+By default the program and the loader's buffer live at addresses derived from `deployer` (`createAccountWithSeed`), so `deployer` is the only signer. Pass `program` and `loaderBuffer` keypairs to deploy at a keypair's address instead. `getSigmaBufferAuthority(bytes)` reads the writer back out of a deployed program's bytecode.
 
 ```ts
-const d = await getSigmaBufferDeployment({ authority: signer, program: programKeypair, loaderBuffer: tempKeypair, rent });
+const d = await getSigmaBufferDeployment({ authority: writerAddress, deployer: wallet, rent });
 for (const instructions of d.transactions) await send(instructions); // in order
 ```
 
@@ -285,10 +292,17 @@ The website lives in its own repository, [blueshift-gg/nanobuffer-frontend](http
 
 `getSigmaBufferProgram(authority)` returns sigmabuffer's bytecode with your key compiled in, with no `sbpf` needed. The SDK embeds one build made with a placeholder key, and the function swaps that key's four `lddw` immediates for yours. A test checks the result is byte-identical to `sbpf build` for random keys. Regenerate the embedded build with `yarn build:sigma-template` after changing `sigmabuffer.s`.
 
-`getSigmaBufferDeployment` plans the upgradeable-loader deploy as one transaction (it fits a legacy one): create, initialize and fill the loader buffer, create the program account, deploy, and, with `immutable: true`, drop the upgrade authority so it can never change. Left upgradeable, you can close it later and recover its deposit. Nothing depends on an earlier transaction, so wallets can simulate it before signing.
+`getSigmaBufferDeployment` plans the upgradeable-loader deploy as one transaction (it fits a legacy one): create, initialize and fill the loader buffer, create the program account and deploy. Nothing depends on an earlier transaction, so wallets can simulate it before signing.
+
+Two keys are involved, and they can differ:
+
+- `authority`: the program's only writer, compiled into it. It's just an address and never signs the deploy, so it can be a key that lives on a server.
+- `deployer`: signs and pays for the deploy, and keeps the upgrade authority, so it can close the program later and recover its deposit. Pass `upgradeAuthority` to hand that to another address in the same transaction, or `immutable: true` to drop it so the program can never change.
+
+By default the program and the loader's buffer live at addresses derived from `deployer` (`createAccountWithSeed`), so `deployer` is the only signer. Pass `program` and `loaderBuffer` keypairs to deploy at a keypair's address instead. `getSigmaBufferAuthority(bytes)` reads the writer back out of a deployed program's bytecode.
 
 ```ts
-const d = await getSigmaBufferDeployment({ authority: signer, program: programKeypair, loaderBuffer: tempKeypair, rent });
+const d = await getSigmaBufferDeployment({ authority: writerAddress, deployer: wallet, rent });
 for (const instructions of d.transactions) await send(instructions); // in order
 ```
 

@@ -5,8 +5,9 @@ Deploy your own [sigmabuffer](https://github.com/blueshift-gg/nanobuffer), the p
 ```ts
 import { SigmaBuffer, getSigmaBufferDeployment } from "@blueshift-gg/sigmabuffer";
 
-// Once: your key is compiled into the program, deployed in one transaction.
-const d = await getSigmaBufferDeployment({ authority: signer, program, loaderBuffer, rent });
+// Once: the writer's address is compiled into the program, deployed in one
+// transaction that only the deployer signs. They can be the same key, or not.
+const d = await getSigmaBufferDeployment({ authority: signer.address, deployer: signer, rent });
 for (const instructions of d.transactions) await send(instructions);
 
 const buf = await SigmaBuffer.create(data, { authority: signer, programAddress: d.programAddress });

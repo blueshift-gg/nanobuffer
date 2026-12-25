@@ -6,13 +6,14 @@
  * This module also builds that program for any authority (no toolchain
  * needed) and plans its deployment, so it works from a browser.
  */
-import { getAddressEncoder, type Address } from "@solana/addresses";
+import { createAddressWithSeed, getAddressDecoder, getAddressEncoder, type Address } from "@solana/addresses";
 import { AccountRole } from "@solana/instructions";
 import type { TransactionSigner } from "@solana/signers";
 import {
     BufferPlanner,
     getBufferAddress,
     getCreateAccountInstruction,
+    getCreateAccountWithSeedInstruction,
     randomSeed,
     getSetComputeUnitLimitInstruction,
     instruction,
@@ -31,6 +32,7 @@ import {
     getInitializeBufferInstruction,
     getLoaderWriteInstruction,
     getMakeImmutableInstruction,
+    getSetUpgradeAuthorityInstruction,
     getProgramDataAddress,
     LOADER_BUFFER_HEADER,
     LOADER_PROGRAM_SIZE,
@@ -148,6 +150,48 @@ export function getSigmaBufferProgram(authority: Address): Uint8Array {
     return elf;
 }
 
+/** Where the template's placeholder words sit: byte offset of each lddw's low and high immediate halves. */
+function placeholderSlots(): { word: number; lo: number; hi: number }[] {
+    const elf = decodeBase64(SIGMABUFFER_TEMPLATE_BASE64);
+    const view = new DataView(elf.buffer);
+    const slots: { word: number; lo: number; hi: number }[] = [];
+    for (let at = 0; at + 16 <= elf.length; at += 8) {
+        if (elf[at] !== LDDW) continue;
+        const imm = BigInt(view.getUint32(at + 4, true)) | (BigInt(view.getUint32(at + 12, true)) << 32n);
+        const word = SIGMABUFFER_PLACEHOLDER_WORDS.indexOf(imm as (typeof SIGMABUFFER_PLACEHOLDER_WORDS)[number]);
+        if (word < 0) continue;
+        slots.push({ word, lo: at + 4, hi: at + 12 });
+        at += 8;
+    }
+    return slots;
+}
+
+/**
+ * The authority baked into sigmabuffer bytecode, such as a deployed program's
+ * ProgramData after its 45-byte header; `null` if the bytes aren't sigmabuffer
+ * (anything but the four key words differs from the template).
+ */
+export function getSigmaBufferAuthority(program: Uint8Array): Address | null {
+    const template = decodeBase64(SIGMABUFFER_TEMPLATE_BASE64);
+    if (program.length < template.length || program.subarray(template.length).some((b) => b !== 0)) return null;
+    const slots = placeholderSlots();
+    const key = new Uint8Array(32);
+    const keyView = new DataView(key.buffer);
+    const view = new DataView(program.buffer, program.byteOffset, program.length);
+    const skip = new Set<number>();
+    for (const { word, lo, hi } of slots) {
+        keyView.setUint32(word * 8, view.getUint32(lo, true), true);
+        keyView.setUint32(word * 8 + 4, view.getUint32(hi, true), true);
+        for (let i = 0; i < 4; i++) skip.add(lo + i).add(hi + i);
+    }
+    for (let i = 0; i < template.length; i++) if (!skip.has(i) && program[i] !== template[i]) return null;
+    const authority = getAddressDecoder().decode(key);
+    // Rebuilding from the key must give the same bytes (all four words, each placed once).
+    const rebuilt = getSigmaBufferProgram(authority);
+    for (let i = 0; i < rebuilt.length; i++) if (rebuilt[i] !== program[i]) return null;
+    return authority;
+}
+
 /** Compute for the whole deploy, which measures about 7,700 CU on a local validator. */
 const DEPLOY_COMPUTE_UNITS = 20_000;
 
@@ -158,46 +202,79 @@ export interface SigmaBufferDeployment {
     program: Uint8Array;
     /** Send in order; each is one transaction. The deploy is a single transaction, so this holds one. */
     transactions: BufferInstruction[][];
+    /** The seed the program's address was derived with from `deployer`, unless a `program` keypair was given. */
+    programSeed?: string;
 }
 
 /**
  * Plans deploying your own sigmabuffer with the upgradeable loader, in one
  * transaction (it fits a legacy one): create the loader buffer, initialize it,
- * write the bytecode, create the program account and deploy, and optionally
- * drop the upgrade authority so it can never change. Left upgradeable, you can
- * close it later and recover its deposit.
+ * write the bytecode, create the program account and deploy, then optionally
+ * hand the upgrade authority to another address or drop it so the program can
+ * never change. Left upgradeable, it can be closed later to recover its deposit.
  *
  * One transaction means nothing depends on an earlier one landing, so a wallet
- * can simulate it before signing. `authority` is baked in as the buffer
- * authority, and is also the upgrade authority. `rent(space)` returns the
- * rent-exempt minimum for `space` bytes.
+ * can simulate it before signing. By default the program and the loader's
+ * buffer live at addresses derived from `deployer`, so `deployer` is the only
+ * signer; pass `program` and `loaderBuffer` keypairs to use their addresses. `authority`, the only address that can ever
+ * write to the program's buffers, is baked in and never signs: it can be a key
+ * kept elsewhere, like a server's. `deployer` signs the deploy and keeps the
+ * upgrade authority unless `upgradeAuthority` or `immutable` says otherwise.
+ * `rent(space)` returns the rent-exempt minimum for `space` bytes.
  */
 export async function getSigmaBufferDeployment(input: {
-    authority: TransactionSigner;
+    /** The program's only writer, baked into its bytecode. Doesn't sign the deploy. */
+    authority: Address;
+    /** Signs the deploy and becomes the upgrade authority. Pays too, unless `payer` is given. */
+    deployer: TransactionSigner;
     payer?: TransactionSigner;
-    /** A fresh keypair: its address becomes your program's address. */
-    program: TransactionSigner;
-    /** A fresh keypair for the loader's temporary buffer. */
-    loaderBuffer: TransactionSigner;
+    /**
+     * A fresh keypair whose address becomes the program's. Default: the program
+     * lives at an address derived from `deployer` and `programSeed`, so the
+     * deployer is the transaction's only signer (wallets handle that best).
+     */
+    program?: TransactionSigner;
+    /** Seed for the program's address when no `program` keypair is given. Default: random. */
+    programSeed?: string;
+    /** A fresh keypair for the loader's temporary buffer. Default: an address derived from `deployer` and a random seed. */
+    loaderBuffer?: TransactionSigner;
     rent: (space: number) => Promise<bigint> | bigint;
+    /** Hand the upgrade authority to this address in the same transaction (it needn't sign). Default: `deployer` keeps it. */
+    upgradeAuthority?: Address;
     /** Drop the upgrade authority in the same transaction, so the program can never change or be closed. Default false. */
     immutable?: boolean;
 }): Promise<SigmaBufferDeployment> {
-    const payer = input.payer ?? input.authority;
-    const elf = getSigmaBufferProgram(input.authority.address);
-    const programDataAddress = await getProgramDataAddress(input.program.address);
+    if (input.immutable && input.upgradeAuthority) throw new Error("pass upgradeAuthority or immutable, not both");
+    const payer = input.payer ?? input.deployer;
+    const deployer = input.deployer;
+    const elf = getSigmaBufferProgram(input.authority);
     const bufferSpace = LOADER_BUFFER_HEADER + elf.length;
-    const buffer = input.loaderBuffer.address;
+
+    // A loader-owned account at a fresh keypair's address, or at one derived from the deployer.
+    const create = async (keypair: TransactionSigner | undefined, seed: string, space: number) => {
+        const lamports = await input.rent(space);
+        const owner = LOADER_V3_PROGRAM_ADDRESS;
+        if (keypair) return { address: keypair.address, ix: getCreateAccountInstruction({ payer, newAccount: keypair, lamports, space, owner }) };
+        const address = await createAddressWithSeed({ baseAddress: deployer.address, programAddress: owner, seed });
+        return { address, ix: getCreateAccountWithSeedInstruction({ payer, newAccount: address, base: deployer, seed, lamports, space, owner }) };
+    };
+    const programSeed = input.program ? undefined : (input.programSeed ?? randomSeed());
+    const loaderBuffer = await create(input.loaderBuffer, randomSeed(), bufferSpace);
+    const program = await create(input.program, programSeed ?? "", LOADER_PROGRAM_SIZE);
+    const programDataAddress = await getProgramDataAddress(program.address);
+    const buffer = loaderBuffer.address;
 
     const instructions: BufferInstruction[] = [
         getSetComputeUnitLimitInstruction(DEPLOY_COMPUTE_UNITS),
-        getCreateAccountInstruction({ payer, newAccount: input.loaderBuffer, lamports: await input.rent(bufferSpace), space: bufferSpace, owner: LOADER_V3_PROGRAM_ADDRESS }),
-        getInitializeBufferInstruction({ buffer, authority: input.authority.address }),
-        getLoaderWriteInstruction({ buffer, authority: input.authority, offset: 0, bytes: elf }),
-        getCreateAccountInstruction({ payer, newAccount: input.program, lamports: await input.rent(LOADER_PROGRAM_SIZE), space: LOADER_PROGRAM_SIZE, owner: LOADER_V3_PROGRAM_ADDRESS }),
-        getDeployWithMaxDataLenInstruction({ payer, programData: programDataAddress, program: input.program.address, buffer, authority: input.authority, maxDataLen: elf.length }),
+        loaderBuffer.ix,
+        getInitializeBufferInstruction({ buffer, authority: deployer.address }),
+        getLoaderWriteInstruction({ buffer, authority: deployer, offset: 0, bytes: elf }),
+        program.ix,
+        getDeployWithMaxDataLenInstruction({ payer, programData: programDataAddress, program: program.address, buffer, authority: deployer, maxDataLen: elf.length }),
     ];
-    if (input.immutable) instructions.push(getMakeImmutableInstruction({ programData: programDataAddress, authority: input.authority }));
+    if (input.immutable) instructions.push(getMakeImmutableInstruction({ programData: programDataAddress, authority: deployer }));
+    else if (input.upgradeAuthority && input.upgradeAuthority !== deployer.address)
+        instructions.push(getSetUpgradeAuthorityInstruction({ programData: programDataAddress, authority: deployer, newAuthority: input.upgradeAuthority }));
     const transactions = [instructions];
-    return { programAddress: input.program.address, programDataAddress, program: elf, transactions };
+    return { programAddress: program.address, programDataAddress, program: elf, transactions, programSeed };
 }
